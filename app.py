@@ -158,8 +158,9 @@ with st.sidebar:
     )
 
     weather_unknown = st.checkbox(
-        "Данные о погоде отсутствуют (демо проверки №3)",
+        "Данные о погоде отсутствуют",
         value=False,
+        help="Если прогноз на сезон неизвестен, модель подставит климатическую норму Воронежа и покажет предупреждение.",
     )
 
     if weather_unknown:
@@ -180,14 +181,22 @@ with st.sidebar:
         temp_c = st.slider("Средняя температура, °C", min_value=14.0, max_value=25.0, value=18.9, step=0.1)
 
     if not weather_unknown:
-        st.metric("Осадки", f"{precip_mm} мм", f"{precip_mm - CLIMATE_NORM['precip_mm']:+d} мм к норме")
-        st.metric("Температура", f"{temp_c:.1f} °C", f"{temp_c - CLIMATE_NORM['temp_c']:+.1f} °C к норме")
-
-    st.divider()
-    st.caption(
-        "Подсказка для защиты: выберите «Не указано» в любом параметре поля или поставьте галочку "
-        "выше, чтобы показать предупреждения о неполных данных."
-    )
+        precip_diff = precip_mm - CLIMATE_NORM["precip_mm"]
+        temp_diff = round(temp_c - CLIMATE_NORM["temp_c"], 1)
+        st.metric(
+            "Осадки",
+            f"{precip_mm} мм",
+            "в пределах нормы" if precip_diff == 0 else f"{precip_diff:+d} мм к норме",
+            delta_color="off" if precip_diff == 0 else "normal",
+            delta_arrow="off" if precip_diff == 0 else "auto",
+        )
+        st.metric(
+            "Температура",
+            f"{temp_c:.1f} °C",
+            "в пределах нормы" if temp_diff == 0 else f"{temp_diff:+.1f} °C к норме",
+            delta_color="off" if temp_diff == 0 else "normal",
+            delta_arrow="off" if temp_diff == 0 else "auto",
+        )
 
 # Ввод параметров двух участков
 col_f1, col_f2 = st.columns(2)

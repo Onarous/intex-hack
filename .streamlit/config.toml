@@ -1,3 +1,7 @@
+[client]
+# Скрываем кнопку Deploy и служебное меню разработчика в правом верхнем углу
+toolbarMode = "minimal"
+
 [theme]
 # Фиксируем светлую тему под палитру «Своё Фермерство», чтобы тёмная тема
 # браузера/ОС не давала светлый текст на белом фоне.
@@ -7,3 +11,4 @@ backgroundColor = "#f6f8f5"
 secondaryBackgroundColor = "#e9efe7"
 textColor = "#162419"
 borderColor = "#cfdacf"
+paddingTop = "1rem"
