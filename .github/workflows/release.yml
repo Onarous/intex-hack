@@ -41,10 +41,19 @@ jobs:
         run: |
           python - <<'PY'
           from streamlit.testing.v1 import AppTest
-          at = AppTest.from_file("app.py")
-          at.run(timeout=30)
+          at = AppTest.from_file("app.py").run(timeout=30)
           assert not at.exception, f"Ошибки Streamlit: {[e.value for e in at.exception]}"
-          print("Streamlit AppTest OK")
+          # Проверка 2 в UI: удвоение площади Поля №1
+          at.number_input(key="field1_area").set_value(240.0).run(timeout=30)
+          assert not at.exception, f"Ошибки при удвоении площади: {[e.value for e in at.exception]}"
+          # Краевой случай: одинаковая культура на обоих полях
+          at.selectbox(key="field1_crop").select("sunflower").run(timeout=30)
+          assert not at.exception, f"Ошибки при совпадении культур: {[e.value for e in at.exception]}"
+          # Проверка 3 в UI: отсутствие данных о погоде
+          at.checkbox[0].check().run(timeout=30)
+          assert not at.exception, f"Ошибки при неполных данных: {[e.value for e in at.exception]}"
+          assert len(at.warning) >= 4
+          print("Streamlit AppTest OK (all scenarios)")
           PY
 
       - name: Сборка чистого архива строго по критериям

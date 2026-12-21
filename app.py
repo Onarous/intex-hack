@@ -73,6 +73,12 @@ def fmt_num(value: float, digits: int = 0) -> str:
     return text.replace(",", " ").replace(".", ",")
 
 
+def fmt_signed(value: float, digits: int = 0) -> str:
+    """Форматирует число со знаком (+/-), пробелом тысяч и запятой в дробной части."""
+    sign = "+" if value > 0 else ""
+    return f"{sign}{fmt_num(value, digits)}"
+
+
 def field_input_card(title: str, default_cfg: dict, key_prefix: str) -> dict:
     """Форма ввода параметров для одного участка."""
     crop_keys = list(CROPS.keys())
@@ -107,7 +113,7 @@ def field_input_card(title: str, default_cfg: dict, key_prefix: str) -> dict:
                 "Сорт / гибрид",
                 options=variety_options,
                 index=variety_options.index(default_var),
-                key=f"{key_prefix}_variety",
+                key=f"{key_prefix}_variety_{crop_key}",
             )
             soil_choice = st.selectbox(
                 "Тип почвы",
@@ -183,18 +189,26 @@ with st.sidebar:
     if not weather_unknown:
         precip_diff = precip_mm - CLIMATE_NORM["precip_mm"]
         temp_diff = round(temp_c - CLIMATE_NORM["temp_c"], 1)
+        # Оцениваем направление влияния погоды по модели (чтобы жара +2,5 °C не красилась в зелёный)
+        _, _, w_ref = calc_weather_coef("wheat", float(precip_mm), float(temp_c))
+        precip_color = (
+            "off" if precip_diff == 0 else ("green" if w_ref["precip_coef"] >= 1.0 else "red")
+        )
+        temp_color = (
+            "off" if temp_diff == 0 else ("green" if w_ref["temp_coef"] >= 1.0 else "red")
+        )
         st.metric(
             "Осадки",
             f"{precip_mm} мм",
-            "в пределах нормы" if precip_diff == 0 else f"{precip_diff:+d} мм к норме",
-            delta_color="off" if precip_diff == 0 else "normal",
+            "в пределах нормы" if precip_diff == 0 else f"{fmt_signed(precip_diff, 0)} мм к норме",
+            delta_color=precip_color,
             delta_arrow="off" if precip_diff == 0 else "auto",
         )
         st.metric(
             "Температура",
-            f"{temp_c:.1f} °C",
-            "в пределах нормы" if temp_diff == 0 else f"{temp_diff:+.1f} °C к норме",
-            delta_color="off" if temp_diff == 0 else "normal",
+            f"{fmt_num(temp_c, 1)} °C",
+            "в пределах нормы" if temp_diff == 0 else f"{fmt_signed(temp_diff, 1)} °C к норме",
+            delta_color=temp_color,
             delta_arrow="off" if temp_diff == 0 else "auto",
         )
 
@@ -234,9 +248,12 @@ tab_calc, tab_scenarios, tab_econ, tab_data = st.tabs(
 # ---------------------------------------------------------------------------
 with tab_calc:
     m1, m2, m3, m4 = st.columns(4)
+    same_crop = res1["crop_key"] == res2["crop_key"]
+    y1_label = f"Поле №1 ({res1['crop_name']})" if same_crop else f"Урожайность ({res1['crop_name']})"
+    y2_label = f"Поле №2 ({res2['crop_name']})" if same_crop else f"Урожайность ({res2['crop_name']})"
     m1.metric("Общая площадь", f"{fmt_num(farm_res['total_area_ha'], 0)} га", border=True)
-    m2.metric(f"Урожайность ({res1['crop_name']})", f"{fmt_num(res1['yield_t_ha'], 2)} т/га", border=True)
-    m3.metric(f"Урожайность ({res2['crop_name']})", f"{fmt_num(res2['yield_t_ha'], 2)} т/га", border=True)
+    m2.metric(y1_label, f"{fmt_num(res1['yield_t_ha'], 2)} т/га", border=True)
+    m3.metric(y2_label, f"{fmt_num(res2['yield_t_ha'], 2)} т/га", border=True)
     m4.metric("Общий валовой сбор", f"{fmt_num(farm_res['total_harvest_t'], 2)} т", border=True)
 
     # Предупреждения, если часть данных отсутствует
@@ -389,26 +406,30 @@ with tab_scenarios:
         "сезоны. Это показывает фермеру диапазон возможного урожая, а не одно «магическое» число."
     )
 
-    min_t = min(s["total_harvest_t"] for s in scenarios_res)
+    unfav_t = scenarios_res[0]["total_harvest_t"]
     base_t = scenarios_res[1]["total_harvest_t"]
-    max_t = max(s["total_harvest_t"] for s in scenarios_res)
+    fav_t = scenarios_res[2]["total_harvest_t"]
+    min_t = min(unfav_t, base_t, fav_t)
+    max_t = max(unfav_t, base_t, fav_t)
 
     s1, s2, s3, s4 = st.columns(4)
-    s1.metric("Неблагоприятный", f"{fmt_num(min_t, 2)} т", f"{min_t - base_t:+.1f} т к базе", border=True, height="stretch")
+    s1.metric("Неблагоприятный", f"{fmt_num(unfav_t, 2)} т", f"{fmt_signed(unfav_t - base_t, 2)} т к базе", border=True, height="stretch")
     s2.metric("Базовый (норма)", f"{fmt_num(base_t, 2)} т", "ориентир (норма)", delta_color="off", delta_arrow="off", border=True, height="stretch")
-    s3.metric("Благоприятный", f"{fmt_num(max_t, 2)} т", f"{max_t - base_t:+.1f} т к базе", border=True, height="stretch")
+    s3.metric("Благоприятный", f"{fmt_num(fav_t, 2)} т", f"{fmt_signed(fav_t - base_t, 2)} т к базе", border=True, height="stretch")
     s4.metric("Диапазон (разброс)", f"{fmt_num(max_t - min_t, 2)} т", "макс. − мин.", delta_color="off", delta_arrow="off", border=True, height="stretch")
 
+    trace1_name = f"Поле №1 ({res1['crop_name']})" if same_crop else res1["crop_name"]
+    trace2_name = f"Поле №2 ({res2['crop_name']})" if same_crop else res2["crop_name"]
     fig_sc = go.Figure(
         data=[
             go.Bar(
-                name=res1["crop_name"],
+                name=trace1_name,
                 x=[s["scenario_name"] for s in scenarios_res],
                 y=[s["fields"][0]["gross_harvest_t"] for s in scenarios_res],
                 marker_color=CROPS[res1["crop_key"]]["color"],
             ),
             go.Bar(
-                name=res2["crop_name"],
+                name=trace2_name,
                 x=[s["scenario_name"] for s in scenarios_res],
                 y=[s["fields"][1]["gross_harvest_t"] for s in scenarios_res],
                 marker_color=CROPS[res2["crop_key"]]["color"],
@@ -427,10 +448,12 @@ with tab_scenarios:
         width="stretch",
         alt=(
             f"Сравнение общего сбора хозяйства по трём сценариям погоды: "
-            f"от {fmt_num(min_t, 1)} т до {fmt_num(max_t, 1)} т"
+            f"от {fmt_num(min_t, 2)} т до {fmt_num(max_t, 2)} т"
         ),
     )
 
+    col1_sc = f"Поле №1 ({res1['crop_name']}), т" if same_crop else f"{res1['crop_name']}, т"
+    col2_sc = f"Поле №2 ({res2['crop_name']}), т" if same_crop else f"{res2['crop_name']}, т"
     sc_rows = []
     for s in scenarios_res:
         sc_rows.append(
@@ -438,8 +461,8 @@ with tab_scenarios:
                 "Сценарий": s["scenario_name"],
                 "Осадки, мм": s["precip_mm"],
                 "Температура, °C": s["temp_c"],
-                f"{res1['crop_name']}, т": s["fields"][0]["gross_harvest_t"],
-                f"{res2['crop_name']}, т": s["fields"][1]["gross_harvest_t"],
+                col1_sc: s["fields"][0]["gross_harvest_t"],
+                col2_sc: s["fields"][1]["gross_harvest_t"],
                 "Итого, т": s["total_harvest_t"],
                 "Обоснование": s["description"],
             }
@@ -523,17 +546,17 @@ with tab_econ:
     if farm_econ["storage_ok"]:
         st.markdown(
             f'<div class="ok-box">✅ <strong>Места на складе хватает.</strong> '
-            f'Ожидаемый сбор {fmt_num(farm_econ["total_harvest_t"], 1)} т из '
+            f'Ожидаемый сбор {fmt_num(farm_econ["total_harvest_t"], 2)} т из '
             f'{fmt_num(farm_econ["storage_capacity_t"], 0)} т '
-            f'(свободно {fmt_num(farm_econ["storage_free_t"], 1)} т, загрузка {fmt_num(farm_econ["storage_utilization_pct"], 1)}%).</div>',
+            f'(свободно {fmt_num(farm_econ["storage_free_t"], 2)} т, загрузка {fmt_num(farm_econ["storage_utilization_pct"], 1)}%).</div>',
             unsafe_allow_html=True,
         )
     else:
         st.markdown(
             f'<div class="note-box">⚠️ <strong>Места на складе не хватает!</strong> '
-            f'Ожидаемый сбор {fmt_num(farm_econ["total_harvest_t"], 1)} т, вместимость '
-            f'{fmt_num(farm_econ["storage_capacity_t"], 0)} т. '
-            f'Нужно дополнительно разместить или продать с поля: <strong>{fmt_num(farm_econ["storage_extra_needed_t"], 1)} т</strong>.</div>',
+            f'Ожидаемый сбор {fmt_num(farm_econ["total_harvest_t"], 2)} т, вместимость '
+            f'{fmt_num(farm_econ["storage_capacity_t"], 0)} т (загрузка {fmt_num(farm_econ["storage_utilization_pct"], 1)}%). '
+            f'Нужно дополнительно разместить или продать с поля: <strong>{fmt_num(farm_econ["storage_extra_needed_t"], 2)} т</strong>.</div>',
             unsafe_allow_html=True,
         )
 
@@ -591,14 +614,14 @@ with tab_data:
     src_rows = [
         {
             "Параметр": "База: озимая пшеница",
-            "Значение": f"{get_base_yield('wheat'):.2f}",
+            "Значение": f"{get_base_yield('wheat'):.4f} (4,16)",
             "Ед. изм.": "т/га",
             "Источник": CROPS["wheat"]["source"],
             "Статус": CROPS["wheat"]["status"],
         },
         {
             "Параметр": "База: подсолнечник",
-            "Значение": f"{get_base_yield('sunflower'):.2f}",
+            "Значение": f"{get_base_yield('sunflower'):.4f} (2,48)",
             "Ед. изм.": "т/га",
             "Источник": CROPS["sunflower"]["source"],
             "Статус": CROPS["sunflower"]["status"],
@@ -612,21 +635,26 @@ with tab_data:
         },
         {
             "Параметр": "Норма температуры (май–август)",
-            "Значение": str(CLIMATE_NORM["temp_c"]),
+            "Значение": fmt_num(CLIMATE_NORM["temp_c"], 1),
             "Ед. изм.": "°C",
             "Источник": CLIMATE_NORM["source"],
             "Статус": CLIMATE_NORM["status"],
         },
         {
             "Параметр": "Коэффициенты почвы / сорта / агро / погоды",
-            "Значение": "см. model/data.py",
+            "Значение": "см. docs/parameters_sources.csv",
             "Ед. изм.": "коэф.",
-            "Источник": "Калибровка по Госсорткомиссии и бонитету почв",
+            "Источник": "Госсорткомиссия (https://gossortrf.ru/) и экспертная калибровка",
             "Статус": "Допущение (экспертная модель)",
         },
         {
             "Параметр": "Цены и затраты",
-            "Значение": "12 000 / 30 000 ₽/т",
+            "Значение": (
+                f"{fmt_num(ECONOMICS_DEFAULTS['wheat']['price_rub_per_t'])} / "
+                f"{fmt_num(ECONOMICS_DEFAULTS['sunflower']['price_rub_per_t'])} ₽/т; "
+                f"{fmt_num(ECONOMICS_DEFAULTS['wheat']['cost_rub_per_ha'])} / "
+                f"{fmt_num(ECONOMICS_DEFAULTS['sunflower']['cost_rub_per_ha'])} ₽/га"
+            ),
             "Ед. изм.": "₽/т, ₽/га",
             "Источник": "Ориентиры рынка РФ 2024–2025",
             "Статус": "Учебное значение (отдельно от модели)",
@@ -652,17 +680,19 @@ with tab_data:
         abs(c2_double["gross_harvest_t"] - c1_f1["gross_harvest_t"] * 2) < 0.02
     )
 
-    # Проверка 3: неполные данные
+    # Проверка 3а (частичный пропуск) и 3б (полный пропуск)
+    c3_partial = calculate_field("Поле с частичным пропуском", "wheat", 100, soil=None, variety="Алексеич", agro="Базовая", precip_mm=None, temp_c=18.9)
+    ok3a = c3_partial["has_assumptions"] and len(c3_partial["warnings"]) == 2 and c3_partial["completeness_pct"] == 60
     c3_missing = calculate_field("Поле с пропусками", "wheat", 100, soil=None, variety=None, agro=None, precip_mm=None, temp_c=None)
-    ok3 = c3_missing["has_assumptions"] and len(c3_missing["warnings"]) == 5
+    ok3b = c3_missing["has_assumptions"] and len(c3_missing["warnings"]) == 5 and c3_missing["completeness_pct"] == 0
 
     checks_df = pd.DataFrame(
         [
             {
                 "Проверка": "1. Сумма двух участков",
                 "Входные данные": "120 га пшеница + 80 га подсолнечник, норма погоды",
-                "Ожидаемый результат": f"{c1_f1['gross_harvest_t']} + {c1_f2['gross_harvest_t']} = {round(c1_f1['gross_harvest_t'] + c1_f2['gross_harvest_t'], 2)} т",
-                "Фактический результат": f"{c1_farm['total_harvest_t']} т",
+                "Ожидаемый результат": f"{c1_f1['gross_harvest_t']:.2f} + {c1_f2['gross_harvest_t']:.2f} = {c1_f1['gross_harvest_t'] + c1_f2['gross_harvest_t']:.2f} т",
+                "Фактический результат": f"{c1_farm['total_harvest_t']:.2f} т",
                 "Статус": "✅ Пройдено" if ok1 else "❌ Ошибка",
             },
             {
@@ -673,11 +703,18 @@ with tab_data:
                 "Статус": "✅ Пройдено" if ok2 else "❌ Ошибка",
             },
             {
-                "Проверка": "3. Неполные данные",
-                "Входные данные": "Пшеница 100 га; почва, сорт, агро, осадки, temp = не указано",
-                "Ожидаемый результат": "Показаны допущения и рекомендации (5 предупреждений)",
-                "Фактический результат": f"Показано предупреждений: {len(c3_missing['warnings'])}, полнота: {c3_missing['completeness_pct']}%",
-                "Статус": "✅ Пройдено" if ok3 else "❌ Ошибка",
+                "Проверка": "3а. Неполные данные (частично)",
+                "Входные данные": "Пшеница 100 га; почва и осадки = не указано",
+                "Ожидаемый результат": "Показаны допущения и подсказки (2 предупреждения, полнота 60%)",
+                "Фактический результат": f"Предупреждений: {len(c3_partial['warnings'])}, полнота: {c3_partial['completeness_pct']}%",
+                "Статус": "✅ Пройдено" if ok3a else "❌ Ошибка",
+            },
+            {
+                "Проверка": "3б. Неполные данные (все 5)",
+                "Входные данные": "Пшеница 100 га; почва, сорт, агро, осадки, температура = не указано",
+                "Ожидаемый результат": "Показаны допущения и рекомендации (5 предупреждений, полнота 0%)",
+                "Фактический результат": f"Предупреждений: {len(c3_missing['warnings'])}, полнота: {c3_missing['completeness_pct']}%",
+                "Статус": "✅ Пройдено" if ok3b else "❌ Ошибка",
             },
         ]
     )

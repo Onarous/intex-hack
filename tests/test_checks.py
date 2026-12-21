@@ -169,7 +169,11 @@ def test_scenarios_ordering():
 
 
 def test_economics_and_storage_separate():
-    """Отдельный модуль экономики правильно считает прибыль и нехватку склада."""
+    """Отдельный модуль экономики правильно считает прибыль, нехватку склада и не зависит от модели урожайности."""
+    # Проверяем архитектурную изоляцию: economics.py не импортирует calculator.py
+    econ_src = (Path(__file__).resolve().parent.parent / "model" / "economics.py").read_text(encoding="utf-8")
+    assert "calculator" not in econ_src
+
     f1 = calculate_field_economics("Поле №1", "Озимая пшеница", 120, 500, 12000, 32000)
     f2 = calculate_field_economics("Поле №2", "Подсолнечник", 80, 200, 30000, 28000)
     farm_econ = calculate_farm_economics([f1, f2], storage_capacity_t=650)
