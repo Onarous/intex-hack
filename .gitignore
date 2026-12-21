@@ -1,0 +1,19 @@
+# Виртуальное окружение и кэши Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Локальные архивы и временные файлы
+*.zip
+*.tar
+*.tar.gz
+dist/
+build/
+
+# Настройки редакторов и ОС
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

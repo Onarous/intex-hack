@@ -1,0 +1,133 @@
+name: Build and Release Submission Archive
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Тег релиза (например, v1.0.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Скачивание репозитория
+        uses: actions/checkout@v4
+
+      - name: Настройка Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Установка зависимостей
+        run: pip install -r requirements.txt
+
+      - name: Запуск обязательных проверок (pytest)
+        run: pytest -v
+
+      - name: Генерация актуальных отчётов в docs/
+        run: python make_docs.py
+
+      - name: Дымовой тест интерфейса Streamlit
+        run: |
+          python - <<'PY'
+          from streamlit.testing.v1 import AppTest
+          at = AppTest.from_file("app.py")
+          at.run(timeout=30)
+          assert not at.exception, f"Ошибки Streamlit: {[e.value for e in at.exception]}"
+          print("Streamlit AppTest OK")
+          PY
+
+      - name: Сборка чистого архива строго по критериям
+        id: pack
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          python - <<'PY'
+          import os
+          import pathlib
+          import zipfile
+
+          tag = os.environ.get("INPUT_TAG") or os.environ["GITHUB_REF_NAME"]
+          archive_name = f"intekh-hack-yield-calc-{tag}.zip"
+          root_folder = pathlib.Path("yield_calc")
+
+          # Строгий белый список файлов по критериям кейса — ничего лишнего в архив не попадёт
+          whitelist = [
+              "README.md",                  # Инструкция по запуску
+              "requirements.txt",           # Зависимости
+              "app.py",                     # Прототип калькулятора
+              "make_docs.py",               # Воспроизводимая генерация отчётов из модели
+              "model/__init__.py",          # Пакет модели
+              "model/data.py",              # Справочники, источники, допущения
+              "model/calculator.py",        # Формулы урожайности, погоды и сценариев
+              "model/economics.py",         # Отдельный модуль экономики и склада
+              "tests/test_checks.py",       # Автотесты 3 обязательных проверок
+              "docs/parameters_sources.csv",# Таблица параметров и источников
+              "docs/calculation_example.md",# Описание расчёта и контрольный пример
+              "docs/economics_example.md",  # Пример планирования затрат и доходов
+              "docs/checks_report.md",      # Результаты трёх проверок
+          ]
+
+          missing = [p for p in whitelist if not pathlib.Path(p).is_file()]
+          assert not missing, f"Отсутствуют обязательные файлы: {missing}"
+
+          with zipfile.ZipFile(archive_name, "w", zipfile.ZIP_DEFLATED) as zf:
+              for rel in whitelist:
+                  zf.write(rel, root_folder / rel)
+
+          size_bytes = pathlib.Path(archive_name).stat().st_size
+          max_bytes = 500 * 1024 * 1024  # лимит платформы: 500 МБ
+          assert size_bytes <= max_bytes, f"Архив превышает лимит 500 МБ: {size_bytes}"
+
+          print(f"Создан архив: {archive_name} ({size_bytes / 1024:.1f} КБ)")
+          print("Содержимое архива:")
+          with zipfile.ZipFile(archive_name, "r") as zf:
+              for name in zf.namelist():
+                  print(f"  - {name}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"tag={tag}\n")
+              out.write(f"archive={archive_name}\n")
+          PY
+
+      - name: Подготовка описания релиза
+        id: notes
+        env:
+          ARCHIVE: ${{ steps.pack.outputs.archive }}
+          TAG: ${{ steps.pack.outputs.tag }}
+        run: |
+          {
+            echo "Итоговый архив решения кейса **«Калькулятор прогноза урожайности»** (Интех-хак)."
+            echo ""
+            echo "- Файл: \`${ARCHIVE}\`"
+            echo "- Проверки: \`pytest -v\` и \`AppTest\` Streamlit пройдены успешно"
+            echo "- В архив включены **только** файлы по критериям кейса (без \`.venv\`, кэшей, \`.github\`, черновиков презентации)"
+            echo ""
+            echo "*(Напоминание: презентацию на 7 слайдов в PDF нужно загрузить на платформу отдельно.)*"
+          } > release_notes.md
+
+      - name: Публикация в GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.pack.outputs.tag }}
+          ARCHIVE: ${{ steps.pack.outputs.archive }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ARCHIVE" --clobber
+            gh release edit "$TAG" --notes-file release_notes.md
+          else
+            gh release create "$TAG" "$ARCHIVE" \
+              --target "$GITHUB_SHA" \
+              --title "Интех-хак: решение ${TAG}" \
+              --notes-file release_notes.md
+          fi
