@@ -50,33 +50,40 @@ def test_check_1_two_fields_and_total():
 
 def test_check_2_double_area_keeps_yield_doubles_harvest():
     """Проверка 2: при удвоении площади урожайность сохраняется, а валовой сбор удваивается."""
-    base = calculate_field(
-        field_name="Поле №1",
-        crop_key="wheat",
-        area_ha=120,
-        soil="Чернозём типичный",
-        variety="Гром",
-        agro="Интенсивная (высокая)",
-        precip_mm=240,
-        temp_c=19.2,
-    )
-    doubled = calculate_field(
-        field_name="Поле №1 (удвоенная площадь)",
-        crop_key="wheat",
-        area_ha=240,
-        soil="Чернозём типичный",
-        variety="Гром",
-        agro="Интенсивная (высокая)",
-        precip_mm=240,
-        temp_c=19.2,
-    )
+    # Проверяем как базовые условия (как в отчёте checks_report.md), так и усиленные
+    cases = [
+        ("Чернозём обыкновенный", "Алексеич", "Базовая", 219, 18.9),
+        ("Чернозём типичный", "Гром", "Интенсивная (высокая)", 240, 19.2),
+    ]
+    for soil, variety, agro, precip_mm, temp_c in cases:
+        base = calculate_field(
+            field_name="Поле №1",
+            crop_key="wheat",
+            area_ha=120,
+            soil=soil,
+            variety=variety,
+            agro=agro,
+            precip_mm=precip_mm,
+            temp_c=temp_c,
+        )
+        doubled = calculate_field(
+            field_name="Поле №1 (удвоенная площадь)",
+            crop_key="wheat",
+            area_ha=240,
+            soil=soil,
+            variety=variety,
+            agro=agro,
+            precip_mm=precip_mm,
+            temp_c=temp_c,
+        )
 
-    assert doubled["yield_t_ha"] == base["yield_t_ha"]
-    assert abs(doubled["gross_harvest_t"] - base["gross_harvest_t"] * 2) < 0.02
+        assert doubled["yield_t_ha"] == base["yield_t_ha"]
+        assert abs(doubled["gross_harvest_t"] - base["gross_harvest_t"] * 2) < 0.02
 
 
 def test_check_3_missing_data_shows_assumptions():
-    """Проверка 3: если часть данных отсутствует, видны допущения и предупреждения."""
+    """Проверка 3: если часть или все необязательные данные отсутствуют, видны допущения и предупреждения."""
+    # Полное отсутствие необязательных факторов (5 из 5)
     incomplete = calculate_field(
         field_name="Поле с неполными данными",
         crop_key="wheat",
@@ -93,10 +100,26 @@ def test_check_3_missing_data_shows_assumptions():
     assert incomplete["completeness_pct"] == 0
     assert incomplete["yield_t_ha"] == round(get_base_yield("wheat"), 4)
 
+    # Частичное отсутствие данных (не указаны почва и осадки — 2 из 5)
+    partial = calculate_field(
+        field_name="Поле с частичным пропуском",
+        crop_key="wheat",
+        area_ha=100,
+        soil=None,
+        variety="Алексеич",
+        agro="Базовая",
+        precip_mm=None,
+        temp_c=18.9,
+    )
+    assert partial["has_assumptions"] is True
+    assert len(partial["warnings"]) == 2
+    assert partial["completeness_pct"] == 60
+
 
 def test_control_example_reproducible():
-    """Контрольный пример воспроизводится вручную по формуле."""
-    # База пшеницы = (4.82 + 4.85 + 2.80) / 3 = 4.1567 т/га
+    """Контрольный пример воспроизводится вручную по формуле (и при норме, и при отклонении погоды)."""
+    # 1. Контрольный пример при норме погоды (K_погода = 1.00)
+    # База пшеницы = (4.82 + 4.85 + 2.80) / 3 = 4.156666... т/га
     # Чернозём типичный (1.05) * Гром (1.08) * Интенсивная (1.15) * Норма погоды (1.00)
     expected_base = (4.82 + 4.85 + 2.80) / 3
     expected_yield = expected_base * 1.05 * 1.08 * 1.15 * 1.00
@@ -115,6 +138,23 @@ def test_control_example_reproducible():
 
     assert abs(result["yield_t_ha"] - expected_yield) < 0.001
     assert abs(result["gross_harvest_t"] - expected_harvest) < 0.05
+
+    # 2. Проверка воспроизводимости погодного коэффициента (неблагоприятный сценарий: 153 мм, 21.4 °C)
+    k_precip = 1.0 + ((153 - 219) / 219) * 0.90
+    k_temp = 1.0 - (21.4 - 18.9) * 0.04
+    expected_k_weather = k_precip * k_temp
+    unfav_wheat = calculate_field(
+        field_name="Поле №1 — Северное",
+        crop_key="wheat",
+        area_ha=120,
+        soil="Чернозём обыкновенный",
+        variety="Алексеич",
+        agro="Базовая",
+        precip_mm=153,
+        temp_c=21.4,
+    )
+    assert abs(unfav_wheat["k_weather"] - expected_k_weather) < 0.001
+    assert abs(unfav_wheat["gross_harvest_t"] - (expected_base * expected_k_weather * 120)) < 0.05
 
 
 def test_scenarios_ordering():

@@ -31,17 +31,11 @@ st.set_page_config(
     layout="wide",
 )
 
-# Минимальный CSS в спокойной зелёной палитре «Своё Фермерство»
+# Минимальный CSS для баннера и цветных плашек.
+# Общая палитра, фон и контраст текста задаются в .streamlit/config.toml.
 st.markdown(
     """
     <style>
-      .stApp { background-color: #f6f8f5; }
-      div[data-testid="stMetric"] {
-        background: #ffffff;
-        border: 1px solid #e1e8df;
-        border-radius: 12px;
-        padding: 14px 16px;
-      }
       .hero-box {
         background: linear-gradient(135deg, #0d3b1f 0%, #1f6e3d 100%);
         color: #ffffff;
@@ -204,6 +198,12 @@ with col_f2:
 
 fields_config = [cfg1, cfg2]
 
+if cfg1["crop_key"] == cfg2["crop_key"]:
+    st.info(
+        "По условию кейса на двух участках выращиваются разные культуры — "
+        "сейчас на обоих полях выбрана одна и та же культура."
+    )
+
 # Расчёт через чистый модуль model/calculator.py
 res1 = calculate_field(**cfg1, precip_mm=precip_mm, temp_c=temp_c)
 res2 = calculate_field(**cfg2, precip_mm=precip_mm, temp_c=temp_c)
@@ -225,10 +225,10 @@ tab_calc, tab_scenarios, tab_econ, tab_data = st.tabs(
 # ---------------------------------------------------------------------------
 with tab_calc:
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Общая площадь", f"{fmt_num(farm_res['total_area_ha'], 0)} га")
-    m2.metric(f"Урожайность ({res1['crop_name']})", f"{fmt_num(res1['yield_t_ha'], 2)} т/га")
-    m3.metric(f"Урожайность ({res2['crop_name']})", f"{fmt_num(res2['yield_t_ha'], 2)} т/га")
-    m4.metric("Общий валовой сбор", f"{fmt_num(farm_res['total_harvest_t'], 2)} т")
+    m1.metric("Общая площадь", f"{fmt_num(farm_res['total_area_ha'], 0)} га", border=True)
+    m2.metric(f"Урожайность ({res1['crop_name']})", f"{fmt_num(res1['yield_t_ha'], 2)} т/га", border=True)
+    m3.metric(f"Урожайность ({res2['crop_name']})", f"{fmt_num(res2['yield_t_ha'], 2)} т/га", border=True)
+    m4.metric("Общий валовой сбор", f"{fmt_num(farm_res['total_harvest_t'], 2)} т", border=True)
 
     # Предупреждения, если часть данных отсутствует
     if farm_res["has_assumptions"]:
@@ -263,11 +263,17 @@ with tab_calc:
                 "Полнота, %": r["completeness_pct"],
             }
         )
-    st.dataframe(pd.DataFrame(table_rows), width="stretch", hide_index=True)
+    st.dataframe(
+        pd.DataFrame(table_rows),
+        width="stretch",
+        hide_index=True,
+        alt="Разложение расчёта урожайности и валового сбора по двум участкам хозяйства",
+    )
 
     st.caption(
         "Формула: **Урожайность (т/га) = База × K_почва × K_сорт × K_агро × K_погода** · "
-        "**Валовой сбор (т) = Урожайность × Площадь**"
+        "**Валовой сбор (т) = Урожайность × Площадь** "
+        "(сбор считается по неокруглённой урожайности, в таблице показаны округлённые значения)."
     )
 
     # Два графика рядом: сбор по полям + влияние осадков на коэффициент погоды
@@ -291,7 +297,14 @@ with tab_calc:
             margin=dict(t=48, b=30, l=20, r=20),
             plot_bgcolor="#ffffff",
         )
-        st.plotly_chart(fig_bar, width="stretch")
+        st.plotly_chart(
+            fig_bar,
+            width="stretch",
+            alt=(
+                f"Валовой сбор по участкам: {res1['field_name']} — {fmt_num(res1['gross_harvest_t'], 1)} т, "
+                f"{res2['field_name']} — {fmt_num(res2['gross_harvest_t'], 1)} т"
+            ),
+        )
 
     with g2:
         precip_grid = list(range(100, 341, 10))
@@ -333,7 +346,14 @@ with tab_calc:
             plot_bgcolor="#ffffff",
             legend=dict(orientation="h", y=-0.22),
         )
-        st.plotly_chart(fig_sens, width="stretch")
+        st.plotly_chart(
+            fig_sens,
+            width="stretch",
+            alt=(
+                f"Зависимость погодного коэффициента K_погода от осадков за май–август "
+                f"при температуре {cur_temp:.1f} °C для озимой пшеницы и подсолнечника"
+            ),
+        )
 
 # ---------------------------------------------------------------------------
 # ВКЛАДКА 2: СЦЕНАРИИ ПОГОДЫ (ДОП. ЗАДАНИЕ +5 БАЛЛОВ)
@@ -350,10 +370,10 @@ with tab_scenarios:
     max_t = max(s["total_harvest_t"] for s in scenarios_res)
 
     s1, s2, s3, s4 = st.columns(4)
-    s1.metric("Неблагоприятный", f"{fmt_num(min_t, 2)} т", f"{min_t - base_t:+.1f} т к базе")
-    s2.metric("Базовый (норма)", f"{fmt_num(base_t, 2)} т")
-    s3.metric("Благоприятный", f"{fmt_num(max_t, 2)} т", f"{max_t - base_t:+.1f} т к базе")
-    s4.metric("Диапазон (разброс)", f"{fmt_num(max_t - min_t, 2)} т")
+    s1.metric("Неблагоприятный", f"{fmt_num(min_t, 2)} т", f"{min_t - base_t:+.1f} т к базе", border=True)
+    s2.metric("Базовый (норма)", f"{fmt_num(base_t, 2)} т", border=True)
+    s3.metric("Благоприятный", f"{fmt_num(max_t, 2)} т", f"{max_t - base_t:+.1f} т к базе", border=True)
+    s4.metric("Диапазон (разброс)", f"{fmt_num(max_t - min_t, 2)} т", border=True)
 
     fig_sc = go.Figure(
         data=[
@@ -378,7 +398,14 @@ with tab_scenarios:
         height=380,
         plot_bgcolor="#ffffff",
     )
-    st.plotly_chart(fig_sc, width="stretch")
+    st.plotly_chart(
+        fig_sc,
+        width="stretch",
+        alt=(
+            f"Сравнение общего сбора хозяйства по трём сценариям погоды: "
+            f"от {fmt_num(min_t, 1)} т до {fmt_num(max_t, 1)} т"
+        ),
+    )
 
     sc_rows = []
     for s in scenarios_res:
@@ -393,7 +420,12 @@ with tab_scenarios:
                 "Обоснование": s["description"],
             }
         )
-    st.dataframe(pd.DataFrame(sc_rows), width="stretch", hide_index=True)
+    st.dataframe(
+        pd.DataFrame(sc_rows),
+        width="stretch",
+        hide_index=True,
+        alt="Таблица сравнения неблагоприятного, базового и благоприятного сценариев погоды",
+    )
 
 # ---------------------------------------------------------------------------
 # ВКЛАДКА 3: ЭКОНОМИКА И СКЛАД (СТРОГО ОТДЕЛЬНО ОТ МОДЕЛИ УРОЖАЙНОСТИ)
@@ -408,33 +440,37 @@ with tab_econ:
     e1, e2, e3 = st.columns(3)
     with e1:
         price1 = st.number_input(
-            f"Цена: {res1['crop_name']}, ₽/т",
+            f"Цена (Поле №1 — {res1['crop_name']}), ₽/т",
             min_value=1000,
             max_value=200000,
             value=int(ECONOMICS_DEFAULTS[res1["crop_key"]]["price_rub_per_t"]),
             step=500,
+            key=f"econ_price_1_{res1['crop_key']}",
         )
         cost1 = st.number_input(
-            f"Затраты: {res1['crop_name']}, ₽/га",
+            f"Затраты (Поле №1 — {res1['crop_name']}), ₽/га",
             min_value=1000,
             max_value=200000,
             value=int(ECONOMICS_DEFAULTS[res1["crop_key"]]["cost_rub_per_ha"]),
             step=1000,
+            key=f"econ_cost_1_{res1['crop_key']}",
         )
     with e2:
         price2 = st.number_input(
-            f"Цена: {res2['crop_name']}, ₽/т",
+            f"Цена (Поле №2 — {res2['crop_name']}), ₽/т",
             min_value=1000,
             max_value=200000,
             value=int(ECONOMICS_DEFAULTS[res2["crop_key"]]["price_rub_per_t"]),
             step=500,
+            key=f"econ_price_2_{res2['crop_key']}",
         )
         cost2 = st.number_input(
-            f"Затраты: {res2['crop_name']}, ₽/га",
+            f"Затраты (Поле №2 — {res2['crop_name']}), ₽/га",
             min_value=1000,
             max_value=200000,
             value=int(ECONOMICS_DEFAULTS[res2["crop_key"]]["cost_rub_per_ha"]),
             step=1000,
+            key=f"econ_cost_2_{res2['crop_key']}",
         )
     with e3:
         storage_cap = st.number_input(
@@ -443,6 +479,7 @@ with tab_econ:
             max_value=50000.0,
             value=float(DEFAULT_STORAGE_CAPACITY_T),
             step=50.0,
+            key="econ_storage_cap",
         )
 
     ec1 = calculate_field_economics(
@@ -454,10 +491,10 @@ with tab_econ:
     farm_econ = calculate_farm_economics([ec1, ec2], storage_cap)
 
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Ожидаемая выручка", f"{fmt_num(farm_econ['total_revenue_rub'])} ₽")
-    k2.metric("Затраты", f"{fmt_num(farm_econ['total_cost_rub'])} ₽")
-    k3.metric("Прибыль", f"{fmt_num(farm_econ['total_profit_rub'])} ₽")
-    k4.metric("Рентабельность", f"{fmt_num(farm_econ['total_margin_pct'], 1)} %")
+    k1.metric("Ожидаемая выручка", f"{fmt_num(farm_econ['total_revenue_rub'])} ₽", border=True)
+    k2.metric("Затраты", f"{fmt_num(farm_econ['total_cost_rub'])} ₽", border=True)
+    k3.metric("Прибыль", f"{fmt_num(farm_econ['total_profit_rub'])} ₽", border=True)
+    k4.metric("Рентабельность", f"{fmt_num(farm_econ['total_margin_pct'], 1)} %", border=True)
 
     if farm_econ["storage_ok"]:
         st.markdown(
@@ -490,24 +527,37 @@ with tab_econ:
                 "Рентабельность, %": item["margin_pct"],
             }
         )
-    st.dataframe(pd.DataFrame(econ_rows), width="stretch", hide_index=True)
+    st.dataframe(
+        pd.DataFrame(econ_rows),
+        width="stretch",
+        hide_index=True,
+        alt="Таблица выручки, затрат, прибыли, себестоимости и рентабельности по участкам",
+    )
 
     # Понятный график: выручка, затраты и прибыль
+    econ_labels = [f"{e['field_name']}<br>({e['crop_name']})" for e in farm_econ["fields"]]
     fig_ec = go.Figure(
         data=[
-            go.Bar(name="Выручка", x=[e["crop_name"] for e in farm_econ["fields"]], y=[e["revenue_rub"] for e in farm_econ["fields"]], marker_color="#2e7d32"),
-            go.Bar(name="Затраты", x=[e["crop_name"] for e in farm_econ["fields"]], y=[e["total_cost_rub"] for e in farm_econ["fields"]], marker_color="#90a4ae"),
-            go.Bar(name="Прибыль", x=[e["crop_name"] for e in farm_econ["fields"]], y=[e["profit_rub"] for e in farm_econ["fields"]], marker_color="#d9822b"),
+            go.Bar(name="Выручка", x=econ_labels, y=[e["revenue_rub"] for e in farm_econ["fields"]], marker_color="#2e7d32"),
+            go.Bar(name="Затраты", x=econ_labels, y=[e["total_cost_rub"] for e in farm_econ["fields"]], marker_color="#90a4ae"),
+            go.Bar(name="Прибыль", x=econ_labels, y=[e["profit_rub"] for e in farm_econ["fields"]], marker_color="#d9822b"),
         ]
     )
     fig_ec.update_layout(
         barmode="group",
-        title="Выручка, затраты и прибыль по культурам, ₽",
+        title="Выручка, затраты и прибыль по участкам, ₽",
         yaxis_title="Рубли",
         height=350,
         plot_bgcolor="#ffffff",
     )
-    st.plotly_chart(fig_ec, width="stretch")
+    st.plotly_chart(
+        fig_ec,
+        width="stretch",
+        alt=(
+            f"Финансовый прогноз по участкам: итого выручка {fmt_num(farm_econ['total_revenue_rub'])} ₽, "
+            f"затраты {fmt_num(farm_econ['total_cost_rub'])} ₽, прибыль {fmt_num(farm_econ['total_profit_rub'])} ₽"
+        ),
+    )
 
 # ---------------------------------------------------------------------------
 # ВКЛАДКА 4: ДАННЫЕ И ТРИ ОБЯЗАТЕЛЬНЫЕ ПРОВЕРКИ
@@ -558,7 +608,12 @@ with tab_data:
             "Статус": "Учебное значение (отдельно от модели)",
         },
     ]
-    st.dataframe(pd.DataFrame(src_rows), width="stretch", hide_index=True)
+    st.dataframe(
+        pd.DataFrame(src_rows),
+        width="stretch",
+        hide_index=True,
+        alt="Сводная таблица источников базовой урожайности, климатической нормы и допущений модели",
+    )
 
     st.subheader("Три обязательные проверки (выполняются прямо сейчас)")
     # Проверка 1: два участка суммируются
@@ -589,8 +644,8 @@ with tab_data:
             {
                 "Проверка": "2. Удвоение площади",
                 "Входные данные": "Пшеница: 120 га → 240 га при тех же условиях",
-                "Ожидаемый результат": f"Урожайность {c1_f1['yield_t_ha']:.2f} т/га; сбор {c1_f1['gross_harvest_t']*2:.2f} т",
-                "Фактический результат": f"Урожайность {c2_double['yield_t_ha']:.2f} т/га; сбор {c2_double['gross_harvest_t']:.2f} т",
+                "Ожидаемый результат": f"Урожайность {c1_f1['yield_t_ha']:.4f} т/га; сбор {c1_f1['gross_harvest_t']*2:.2f} т",
+                "Фактический результат": f"Урожайность {c2_double['yield_t_ha']:.4f} т/га; сбор {c2_double['gross_harvest_t']:.2f} т",
                 "Статус": "✅ Пройдено" if ok2 else "❌ Ошибка",
             },
             {
@@ -602,7 +657,12 @@ with tab_data:
             },
         ]
     )
-    st.dataframe(checks_df, width="stretch", hide_index=True)
+    st.dataframe(
+        checks_df,
+        width="stretch",
+        hide_index=True,
+        alt="Результаты трёх обязательных проверок калькулятора прогноза урожайности",
+    )
 
     st.subheader("Главное ограничение точности модели")
     st.write(

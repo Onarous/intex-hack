@@ -8,6 +8,8 @@
 
 ```text
 yield_calc/
+├── .streamlit/
+│   └── config.toml          # Светлая тема оформления «Своё Фермерство»
 ├── app.py                   # Веб-интерфейс Streamlit (4 вкладки)
 ├── model/
 │   ├── data.py              # Справочники, источники, коэффициенты, цены
@@ -48,7 +50,7 @@ streamlit run app.py
 ## Как запустить проверки и пересобрать документы
 
 ```bash
-pytest -v
+python -m pytest -v
 python make_docs.py
 ```
 

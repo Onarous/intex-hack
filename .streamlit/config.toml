@@ -1,0 +1,9 @@
+[theme]
+# Фиксируем светлую тему под палитру «Своё Фермерство», чтобы тёмная тема
+# браузера/ОС не давала светлый текст на белом фоне.
+base = "light"
+primaryColor = "#1f6e3d"
+backgroundColor = "#f6f8f5"
+secondaryBackgroundColor = "#e9efe7"
+textColor = "#162419"
+borderColor = "#cfdacf"
