@@ -32,7 +32,7 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Запуск обязательных проверок (pytest)
-        run: pytest -v
+        run: python -m pytest -v
 
       - name: Генерация актуальных отчётов в docs/
         run: python make_docs.py

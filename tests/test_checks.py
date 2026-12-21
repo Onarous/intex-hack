@@ -1,6 +1,12 @@
 # Автотесты: три обязательные проверки кейса + контрольный пример + сценарии + экономика.
 # Запуск: pytest -v
 
+import sys
+from pathlib import Path
+
+# Добавляем корень проекта в путь поиска модулей, чтобы работал и `pytest`, и `python -m pytest`
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 from model.calculator import (
     calculate_farm,
     calculate_field,
