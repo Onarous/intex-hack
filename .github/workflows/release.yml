@@ -101,20 +101,44 @@ jobs:
               out.write(f"archive={archive_name}\n")
           PY
 
+      - name: Проверка презентации PDF (7 слайдов, ≤ 50 МБ)
+        id: pdf
+        run: |
+          python - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          pdf_path = pathlib.Path("presentation/Intekh_Presentation_RST_RaveStyle.pdf")
+          assert pdf_path.is_file(), f"Отсутствует PDF презентации: {pdf_path}"
+          data = pdf_path.read_bytes()
+          size_bytes = len(data)
+          max_bytes = 50 * 1024 * 1024  # лимит платформы для PDF: 50 МБ
+          assert size_bytes <= max_bytes, f"PDF превышает лимит 50 МБ: {size_bytes}"
+          pages = re.findall(rb"/Type\s*/Page\b", data)
+          assert len(pages) == 7, f"Ожидалось 7 слайдов в PDF, найдено: {len(pages)}"
+
+          print(f"PDF проверен: {pdf_path.name} ({size_bytes / (1024 * 1024):.2f} МБ, 7 слайдов)")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"pdf_path={pdf_path.as_posix()}\n")
+              out.write(f"pdf_name={pdf_path.name}\n")
+          PY
+
       - name: Подготовка описания релиза
         id: notes
         env:
           ARCHIVE: ${{ steps.pack.outputs.archive }}
+          PDF_NAME: ${{ steps.pdf.outputs.pdf_name }}
           TAG: ${{ steps.pack.outputs.tag }}
         run: |
           {
-            echo "Итоговый архив решения кейса **«Калькулятор прогноза урожайности»** (Интех-хак)."
+            echo "Итоговые файлы решения кейса **«Калькулятор прогноза урожайности»** (Интех-хак, команда **RST | RaveStyle**)."
             echo ""
-            echo "- Файл: \`${ARCHIVE}\`"
-            echo "- Проверки: \`pytest -v\` и \`AppTest\` Streamlit пройдены успешно"
-            echo "- В архив включены **только** файлы по критериям кейса (без \`.venv\`, кэшей, \`.github\`, черновиков презентации)"
+            echo "### Оба обязательных файла для загрузки на платформу"
+            echo "1. **Архив решения:** \`${ARCHIVE}\` (строго по белому списку критериев, без \`.venv\`, кэшей, \`.github\` и \`AGENTS.md\`)"
+            echo "2. **Презентация (7 слайдов, PDF):** \`${PDF_NAME}\` (загружается на платформу отдельным файлом)"
             echo ""
-            echo "*(Напоминание: презентацию на 7 слайдов в PDF нужно загрузить на платформу отдельно.)*"
+            echo "- Автопроверки: \`pytest -v\`, \`AppTest\` Streamlit и валидация PDF (7 слайдов, ≤ 50 МБ) пройдены успешно."
           } > release_notes.md
 
       - name: Публикация в GitHub Releases
@@ -122,12 +146,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.pack.outputs.tag }}
           ARCHIVE: ${{ steps.pack.outputs.archive }}
+          PDF_PATH: ${{ steps.pdf.outputs.pdf_path }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$ARCHIVE" --clobber
+            gh release upload "$TAG" "$ARCHIVE" "$PDF_PATH" --clobber
             gh release edit "$TAG" --notes-file release_notes.md
           else
-            gh release create "$TAG" "$ARCHIVE" \
+            gh release create "$TAG" "$ARCHIVE" "$PDF_PATH" \
               --target "$GITHUB_SHA" \
               --title "Интех-хак: решение ${TAG}" \
               --notes-file release_notes.md

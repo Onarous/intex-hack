@@ -333,18 +333,33 @@ with tab_calc:
                     line=dict(color=CROPS[ck]["color"], width=3),
                 )
             )
-        fig_sens.add_vline(
-            x=CLIMATE_NORM["precip_mm"],
-            line_dash="dash",
-            line_color="#666666",
-            annotation_text="Норма 219 мм",
-        )
-        if precip_mm is not None:
+        if precip_mm is None or precip_mm == CLIMATE_NORM["precip_mm"]:
+            norm_label = (
+                f"Норма (текущие): {CLIMATE_NORM['precip_mm']} мм"
+                if precip_mm == CLIMATE_NORM["precip_mm"]
+                else f"Норма: {CLIMATE_NORM['precip_mm']} мм"
+            )
+            fig_sens.add_vline(
+                x=CLIMATE_NORM["precip_mm"],
+                line_dash="dash",
+                line_color="#1f6e3d",
+                annotation_text=norm_label,
+                annotation_position="top left",
+            )
+        else:
+            fig_sens.add_vline(
+                x=CLIMATE_NORM["precip_mm"],
+                line_dash="dash",
+                line_color="#666666",
+                annotation_text=f"Норма: {CLIMATE_NORM['precip_mm']} мм",
+                annotation_position="top right" if precip_mm < CLIMATE_NORM["precip_mm"] else "top left",
+            )
             fig_sens.add_vline(
                 x=precip_mm,
                 line_dash="dot",
                 line_color="#c62828",
                 annotation_text=f"Текущие: {precip_mm} мм",
+                annotation_position="top left" if precip_mm < CLIMATE_NORM["precip_mm"] else "top right",
             )
         fig_sens.update_layout(
             title=f"Влияние осадков на K_погода (при {cur_temp:.1f} °C)",
@@ -379,10 +394,10 @@ with tab_scenarios:
     max_t = max(s["total_harvest_t"] for s in scenarios_res)
 
     s1, s2, s3, s4 = st.columns(4)
-    s1.metric("Неблагоприятный", f"{fmt_num(min_t, 2)} т", f"{min_t - base_t:+.1f} т к базе", border=True)
-    s2.metric("Базовый (норма)", f"{fmt_num(base_t, 2)} т", border=True)
-    s3.metric("Благоприятный", f"{fmt_num(max_t, 2)} т", f"{max_t - base_t:+.1f} т к базе", border=True)
-    s4.metric("Диапазон (разброс)", f"{fmt_num(max_t - min_t, 2)} т", border=True)
+    s1.metric("Неблагоприятный", f"{fmt_num(min_t, 2)} т", f"{min_t - base_t:+.1f} т к базе", border=True, height="stretch")
+    s2.metric("Базовый (норма)", f"{fmt_num(base_t, 2)} т", "ориентир (норма)", delta_color="off", delta_arrow="off", border=True, height="stretch")
+    s3.metric("Благоприятный", f"{fmt_num(max_t, 2)} т", f"{max_t - base_t:+.1f} т к базе", border=True, height="stretch")
+    s4.metric("Диапазон (разброс)", f"{fmt_num(max_t - min_t, 2)} т", "макс. − мин.", delta_color="off", delta_arrow="off", border=True, height="stretch")
 
     fig_sc = go.Figure(
         data=[

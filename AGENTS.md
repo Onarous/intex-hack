@@ -30,7 +30,8 @@
 - `model/` — `data.py`, `calculator.py`, `economics.py`, `__init__.py`.
 - `tests/test_checks.py` — автотесты (3 обязательные проверки, контрольный пример + расчёт `K_погода`, порядок сценариев, экономика/склад).
 - `make_docs.py` — генератор 4 отчётов в `docs/`.
-- `docs/presentation_7_slides.md` — черновик текста для 7-слайдовой PDF-презентации (хранится в репо, но **не** включается в архив).
+- `presentation/` — готовая презентация команды «RST | RaveStyle» на 7 слайдов (`Intekh_Presentation_RST_RaveStyle.pptx` и `.pdf`, не включается в `.zip`, но `.pdf` публикуется отдельным файлом в GitHub Releases).
+- `docs/presentation_7_slides.md` — черновик текста для 7-слайдовой презентации (хранится в репо, но **не** включается в архив).
 - `.github/workflows/release.yml` — CI/CD для автоматической проверки и публикации чистого `.zip` в GitHub Releases.
 
 ## 4. Локальные команды разработки и проверки
@@ -69,9 +70,9 @@ Workflow `.github/workflows/release.yml` запускается при пуше 
    - `model/__init__.py`, `model/data.py`, `model/calculator.py`, `model/economics.py`
    - `tests/test_checks.py`
    - `docs/parameters_sources.csv`, `docs/calculation_example.md`, `docs/economics_example.md`, `docs/checks_report.md`
-6. Проверяет лимит размера (≤ 500 МБ) и публикует архив в **GitHub Releases**.
+6. Проверяет лимит размера архива (≤ 500 МБ), валидирует `presentation/Intekh_Presentation_RST_RaveStyle.pdf` (ровно 7 слайдов, ≤ 50 МБ) и публикует **оба файла отдельно** в **GitHub Releases**.
 
-**В архив намеренно НЕ попадают:** `AGENTS.md`, `docs/presentation_7_slides.md`, `.github/`, `.gitignore`, `.venv/`, кэши.
+**В архив намеренно НЕ попадают:** `AGENTS.md`, `presentation/`, `docs/presentation_7_slides.md`, `.github/`, `.gitignore`, `.venv/`, кэши.
 
 ### Как выпустить новую версию
 ```powershell
