@@ -680,8 +680,8 @@ with tab_data:
         abs(c2_double["gross_harvest_t"] - c1_f1["gross_harvest_t"] * 2) < 0.02
     )
 
-    # Проверка 3а (частичный пропуск) и 3б (полный пропуск)
-    c3_partial = calculate_field("Поле с частичным пропуском", "wheat", 100, soil=None, variety="Алексеич", agro="Базовая", precip_mm=None, temp_c=18.9)
+    # Проверка 3а (частичный пропуск: почва и агротехника) и 3б (все 5 факторов)
+    c3_partial = calculate_field("Поле №1 — Северное", "wheat", 120, soil=None, variety="Алексеич", agro=None, precip_mm=219, temp_c=18.9)
     ok3a = c3_partial["has_assumptions"] and len(c3_partial["warnings"]) == 2 and c3_partial["completeness_pct"] == 60
     c3_missing = calculate_field("Поле с пропусками", "wheat", 100, soil=None, variety=None, agro=None, precip_mm=None, temp_c=None)
     ok3b = c3_missing["has_assumptions"] and len(c3_missing["warnings"]) == 5 and c3_missing["completeness_pct"] == 0
@@ -704,7 +704,7 @@ with tab_data:
             },
             {
                 "Проверка": "3а. Неполные данные (частично)",
-                "Входные данные": "Пшеница 100 га; почва и осадки = не указано",
+                "Входные данные": "Поле №1 (пшеница, 120 га); почва и агротехника = не указано",
                 "Ожидаемый результат": "Показаны допущения и подсказки (2 предупреждения, полнота 60%)",
                 "Фактический результат": f"Предупреждений: {len(c3_partial['warnings'])}, полнота: {c3_partial['completeness_pct']}%",
                 "Статус": "✅ Пройдено" if ok3a else "❌ Ошибка",

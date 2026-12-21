@@ -100,15 +100,15 @@ def test_check_3_missing_data_shows_assumptions():
     assert incomplete["completeness_pct"] == 0
     assert incomplete["yield_t_ha"] == round(get_base_yield("wheat"), 4)
 
-    # Частичное отсутствие данных (не указаны почва и осадки — 2 из 5)
+    # Частичное отсутствие данных (не указаны почва и агротехника — 2 из 5, как в отчёте и на слайде 6)
     partial = calculate_field(
-        field_name="Поле с частичным пропуском",
+        field_name="Поле №1 — Северное",
         crop_key="wheat",
-        area_ha=100,
+        area_ha=120,
         soil=None,
         variety="Алексеич",
-        agro="Базовая",
-        precip_mm=None,
+        agro=None,
+        precip_mm=219,
         temp_c=18.9,
     )
     assert partial["has_assumptions"] is True
