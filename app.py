@@ -6,10 +6,12 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from model.calculator import (
+    assess_weather_risk,
     calc_weather_coef,
     calculate_farm,
     calculate_field,
     calculate_scenarios,
+    explain_yield_factors,
     get_base_yield,
 )
 from model.data import (
@@ -19,11 +21,19 @@ from model.data import (
     DEFAULT_FIELDS,
     DEFAULT_STORAGE_CAPACITY_T,
     ECONOMICS_DEFAULTS,
+    GLOBAL_BENCHMARKS,
+    PARAMETRIC_WEATHER_THRESHOLDS,
     REGION_NAME,
     SOIL_TYPES,
+    STORAGE_ECONOMICS_DEFAULTS,
     WEATHER_SCENARIOS,
 )
-from model.economics import calculate_farm_economics, calculate_field_economics
+from model.economics import (
+    calculate_farm_economics,
+    calculate_field_economics,
+    compare_sell_vs_store,
+    evaluate_financial_stress_test,
+)
 
 st.set_page_config(
     page_title="Калькулятор урожайности — Своё Фермерство",
@@ -60,6 +70,14 @@ st.markdown(
         border-radius: 8px;
         margin: 8px 0;
         color: #133b19;
+      }
+      .risk-box {
+        background: #fdecea;
+        border-left: 4px solid #c62828;
+        padding: 12px 16px;
+        border-radius: 8px;
+        margin: 8px 0;
+        color: #5f1414;
       }
     </style>
     """,
@@ -396,6 +414,92 @@ with tab_calc:
             ),
         )
 
+    st.divider()
+    st.subheader("Факторный разбор урожая («водопад» по практике Climate FieldView)")
+    st.caption(
+        "Пошаговая раскладка валового сбора (в тоннах): от базовой урожайности региона к итогу "
+        "через почву, сорт/гибрид, агротехнику и погоду."
+    )
+    wf_idx = st.radio(
+        "Участок для факторного разбора",
+        options=[0, 1],
+        format_func=lambda i: f"{farm_res['fields'][i]['field_name']} ({farm_res['fields'][i]['crop_name']})",
+        horizontal=True,
+        key="waterfall_field_idx",
+    )
+    wf_field = farm_res["fields"][wf_idx]
+    wf_rows = explain_yield_factors(wf_field)
+    wf_max_val = max(abs(r["after_harvest_t"]) for r in wf_rows) if wf_rows else 1.0
+
+    wf_texts = []
+    for r in wf_rows:
+        if r["measure"] == "relative":
+            wf_texts.append(f"{fmt_signed(r['delta_harvest_t'], 2)} т")
+        else:
+            wf_texts.append(f"{fmt_num(r['delta_harvest_t'], 2)} т")
+
+    fig_wf = go.Figure(
+        go.Waterfall(
+            orientation="v",
+            measure=[r["measure"] for r in wf_rows],
+            x=[r["step"] for r in wf_rows],
+            y=[r["delta_harvest_t"] for r in wf_rows],
+            text=wf_texts,
+            textposition="outside",
+            connector={"line": {"color": "#78909c", "width": 1.5, "dash": "dot"}},
+            increasing={"marker": {"color": "#2e7d32"}},
+            decreasing={"marker": {"color": "#c62828"}},
+            totals={"marker": {"color": "#0d3b1f"}},
+        )
+    )
+    fig_wf.update_layout(
+        title=f"Вклад факторов в валовой сбор: {wf_field['field_name']} ({wf_field['crop_name']}), т",
+        yaxis_title="Тонны",
+        yaxis=dict(range=[0, wf_max_val * 1.18]),
+        height=380,
+        margin=dict(t=52, b=36, l=24, r=24),
+        plot_bgcolor="#ffffff",
+        paper_bgcolor="#ffffff",
+        font=dict(color="#1f2933"),
+    )
+    wf_sum_steps = round(sum(r["delta_harvest_t"] for r in wf_rows[:-1]), 2)
+    st.plotly_chart(
+        fig_wf,
+        width="stretch",
+        alt=(
+            f"Диаграмма водопада по факторам для {wf_field['field_name']}: "
+            f"база {fmt_num(wf_rows[0]['delta_harvest_t'], 2)} т, итог {fmt_num(wf_field['gross_harvest_t'], 2)} т"
+        ),
+    )
+
+    wf_table_rows = []
+    for r in wf_rows:
+        coef_label = "—" if r["coef"] is None else f"{r['coef']:.2f}"
+        wf_table_rows.append(
+            {
+                "Шаг": r["step"],
+                "Коэф.": coef_label,
+                "Вклад / значение, т/га": (
+                    f"{r['delta_yield_t_ha']:+.4f}" if r["measure"] == "relative" else f"{r['delta_yield_t_ha']:.4f}"
+                ),
+                "Вклад / итог, т": (
+                    f"{r['delta_harvest_t']:+.2f}" if r["measure"] == "relative" else f"{r['delta_harvest_t']:.2f}"
+                ),
+                "Сбор после шага, т": f"{r['after_harvest_t']:.2f}",
+            }
+        )
+    st.dataframe(
+        pd.DataFrame(wf_table_rows),
+        width="stretch",
+        hide_index=True,
+        alt="Таблица вклада каждого фактора в урожайность и валовой сбор выбранного участка",
+    )
+    st.caption(
+        f"Контроль сходимости: сумма вкладов шагов 1–5 = **{fmt_num(wf_sum_steps, 2)} т**, "
+        f"итоговый сбор участка = **{fmt_num(wf_field['gross_harvest_t'], 2)} т** "
+        "(округление закрыто на шаге «Погода»)."
+    )
+
 # ---------------------------------------------------------------------------
 # ВКЛАДКА 2: СЦЕНАРИИ ПОГОДЫ (ДОП. ЗАДАНИЕ +5 БАЛЛОВ)
 # ---------------------------------------------------------------------------
@@ -472,6 +576,127 @@ with tab_scenarios:
         width="stretch",
         hide_index=True,
         alt="Таблица сравнения неблагоприятного, базового и благоприятного сценариев погоды",
+    )
+
+    st.divider()
+    st.subheader("Параметрический мониторинг погодного риска (по практике Arbol)")
+    st.caption(
+        f"Пороги триггеров относительно нормы Воронежа ({CLIMATE_NORM['precip_mm']} мм, {fmt_num(CLIMATE_NORM['temp_c'], 1)} °C): "
+        f"засуха < **{PARAMETRIC_WEATHER_THRESHOLDS['drought_precip_mm']} мм** (−20%), "
+        f"жара > **{fmt_num(PARAMETRIC_WEATHER_THRESHOLDS['heat_temp_c'], 1)} °C** (+1,5 °C), "
+        f"переувлажнение > **{PARAMETRIC_WEATHER_THRESHOLDS['excess_precip_mm']} мм** (+30%)."
+    )
+    risk = assess_weather_risk(precip_mm, temp_c)
+    active_triggers = []
+    if risk["drought_trigger"]:
+        active_triggers.append("Засуха")
+    if risk["heat_trigger"]:
+        active_triggers.append("Жара")
+    if risk["excess_rain_trigger"]:
+        active_triggers.append("Переувлажнение")
+
+    if risk["risk_level"].startswith("Высокий"):
+        risk_css = "risk-box"
+        risk_icon = "🔴"
+    elif risk["risk_level"].startswith("Повышенный"):
+        risk_css = "note-box"
+        risk_icon = "🟠"
+    else:
+        risk_css = "ok-box"
+        risk_icon = "🟢"
+
+    fallback_note = (
+        " <em>(Данные о погоде не заданы — подставлена климатическая норма Воронежа.)</em>"
+        if risk["used_norm_fallback"]
+        else ""
+    )
+    st.markdown(
+        f'<div class="{risk_css}">{risk_icon} <strong>Статус триггера: {risk["risk_level"]}</strong>'
+        f'{fallback_note}<br>{risk["recommendation"]}</div>',
+        unsafe_allow_html=True,
+    )
+
+    rm1, rm2, rm3 = st.columns(3)
+    rm1.metric(
+        "Аномалия осадков",
+        f"{fmt_signed(risk['precip_anomaly_pct'], 1)} %",
+        f"{fmt_num(risk['used_precip_mm'], 0)} мм (норма {CLIMATE_NORM['precip_mm']} мм)",
+        delta_color="off",
+        delta_arrow="off",
+        border=True,
+    )
+    rm2.metric(
+        "Аномалия температуры",
+        f"{fmt_signed(risk['temp_anomaly_c'], 1)} °C",
+        f"{fmt_num(risk['used_temp_c'], 1)} °C (норма {fmt_num(CLIMATE_NORM['temp_c'], 1)} °C)",
+        delta_color="off",
+        delta_arrow="off",
+        border=True,
+    )
+    rm3.metric(
+        "Активные триггеры",
+        ", ".join(active_triggers) if active_triggers else "Нет",
+        "из 3 параметрических порогов",
+        delta_color="off",
+        delta_arrow="off",
+        border=True,
+    )
+
+    # Динамическое сравнение потерь двух культур в засушливом сценарии
+    unfav_fields = scenarios_res[0]["fields"]
+    base_fields = scenarios_res[1]["fields"]
+    f1_drop_pct = (
+        (unfav_fields[0]["gross_harvest_t"] - base_fields[0]["gross_harvest_t"])
+        / base_fields[0]["gross_harvest_t"] * 100
+        if base_fields[0]["gross_harvest_t"] > 0
+        else 0.0
+    )
+    f2_drop_pct = (
+        (unfav_fields[1]["gross_harvest_t"] - base_fields[1]["gross_harvest_t"])
+        / base_fields[1]["gross_harvest_t"] * 100
+        if base_fields[1]["gross_harvest_t"] > 0
+        else 0.0
+    )
+    drought_labels = [
+        f"{base_fields[0]['field_name']}<br>({base_fields[0]['crop_name']})",
+        f"{base_fields[1]['field_name']}<br>({base_fields[1]['crop_name']})",
+    ]
+    drought_drops = [round(f1_drop_pct, 1), round(f2_drop_pct, 1)]
+    fig_drop = go.Figure(
+        data=[
+            go.Bar(
+                x=drought_labels,
+                y=[abs(v) for v in drought_drops],
+                marker_color=[CROPS[res1["crop_key"]]["color"], CROPS[res2["crop_key"]]["color"]],
+                text=[f"{fmt_signed(v, 1)}%" for v in drought_drops],
+                textposition="outside",
+            )
+        ]
+    )
+    fig_drop.update_layout(
+        title="Потери валового сбора в неблагоприятном сценарии (к базе), %",
+        yaxis_title="Снижение сбора, %",
+        yaxis=dict(range=[0, max(10.0, max(abs(v) for v in drought_drops) * 1.25)]),
+        height=300,
+        margin=dict(t=48, b=32, l=24, r=24),
+        plot_bgcolor="#ffffff",
+        paper_bgcolor="#ffffff",
+        font=dict(color="#1f2933"),
+    )
+    st.plotly_chart(
+        fig_drop,
+        width="stretch",
+        alt=(
+            f"Сравнение потерь в засушливом сценарии: "
+            f"{base_fields[0]['field_name']} ({base_fields[0]['crop_name']}) {fmt_signed(f1_drop_pct, 1)}%, "
+            f"{base_fields[1]['field_name']} ({base_fields[1]['crop_name']}) {fmt_signed(f2_drop_pct, 1)}%"
+        ),
+    )
+    st.caption(
+        f"В засушливом сценарии ({scenarios_res[0]['precip_mm']} мм, {fmt_num(scenarios_res[0]['temp_c'], 1)} °C): "
+        f"**{base_fields[0]['field_name']} ({base_fields[0]['crop_name']})** теряет **{fmt_signed(f1_drop_pct, 1)}%**, "
+        f"**{base_fields[1]['field_name']} ({base_fields[1]['crop_name']})** — **{fmt_signed(f2_drop_pct, 1)}%**. "
+        "Диверсификация культур снижает общий удар по валовому сбору хозяйства."
     )
 
 # ---------------------------------------------------------------------------
@@ -571,6 +796,8 @@ with tab_econ:
                 "Затраты, ₽": int(item["total_cost_rub"]),
                 "Прибыль, ₽": int(item["profit_rub"]),
                 "Себестоимость, ₽/т": int(item["cost_per_t"]),
+                "Мин. урожайность, т/га": item["breakeven_yield_t_ha"],
+                "Запас прочности по цене, %": item["price_safety_margin_pct"],
                 "Рентабельность, %": item["margin_pct"],
             }
         )
@@ -578,7 +805,11 @@ with tab_econ:
         pd.DataFrame(econ_rows),
         width="stretch",
         hide_index=True,
-        alt="Таблица выручки, затрат, прибыли, себестоимости и рентабельности по участкам",
+        alt="Таблица выручки, затрат, прибыли, себестоимости, точки безубыточности и рентабельности по участкам",
+    )
+    st.caption(
+        "Примечание: **Себестоимость, ₽/т** равна цене безубыточности (при этой цене реализации прибыль поля равна 0 ₽). "
+        "**Мин. урожайность, т/га** показывает порог покрытия затрат при заданной цене."
     )
 
     # Понятный график: выручка, затраты и прибыль
@@ -604,6 +835,165 @@ with tab_econ:
             f"Финансовый прогноз по участкам: итого выручка {fmt_num(farm_econ['total_revenue_rub'])} ₽, "
             f"затраты {fmt_num(farm_econ['total_cost_rub'])} ₽, прибыль {fmt_num(farm_econ['total_profit_rub'])} ₽"
         ),
+    )
+
+    st.divider()
+    st.subheader("Калькулятор решения «Продать с поля vs Хранить на элеваторе» (по практике Granular и Bushel)")
+    if farm_econ["storage_extra_needed_t"] > 0:
+        default_store_vol = float(farm_econ["storage_extra_needed_t"])
+        st.caption(
+            f"По умолчанию подставлен дефицит собственного склада: **{fmt_num(default_store_vol, 2)} т**. "
+            "Тарифы и сезонный рост цены — учебные значения, их можно менять."
+        )
+    else:
+        default_store_vol = 100.0
+        st.caption(
+            "Весь текущий урожай помещается на собственном складе — для сравнения вариантов можно задать "
+            "любой объём вручную (по умолчанию **100,00 т**)."
+        )
+
+    # Синхронизируем объём по умолчанию при смене дефицита склада, сохраняя ручной ввод
+    if st.session_state.get("_prev_default_store_vol") != default_store_vol:
+        st.session_state["store_volume_t"] = default_store_vol
+        st.session_state["_prev_default_store_vol"] = default_store_vol
+
+    st1, st2, st3 = st.columns(3)
+    with st1:
+        store_field_idx = st.selectbox(
+            "Поле / культура для сравнения",
+            options=[0, 1],
+            format_func=lambda i: f"{farm_econ['fields'][i]['field_name']} ({farm_econ['fields'][i]['crop_name']})",
+            key="store_field_idx",
+        )
+        store_volume_t = st.number_input(
+            "Объём для сравнения, т",
+            min_value=0.0,
+            max_value=1000000.0,
+            step=10.0,
+            key="store_volume_t",
+        )
+    with st2:
+        store_months = st.number_input(
+            "Срок хранения, мес.",
+            min_value=0,
+            max_value=24,
+            value=int(STORAGE_ECONOMICS_DEFAULTS["months"]),
+            step=1,
+            key="store_months",
+        )
+        store_rate = st.number_input(
+            "Тариф хранения, ₽/т/мес",
+            min_value=0.0,
+            max_value=5000.0,
+            value=float(STORAGE_ECONOMICS_DEFAULTS["storage_rub_per_t_month"]),
+            step=10.0,
+            key="store_rate",
+        )
+    with st3:
+        store_handling = st.number_input(
+            "Приёмка и отгрузка, ₽/т",
+            min_value=0.0,
+            max_value=10000.0,
+            value=float(STORAGE_ECONOMICS_DEFAULTS["handling_rub_per_t"]),
+            step=50.0,
+            key="store_handling",
+        )
+        sc1, sc2 = st.columns(2)
+        with sc1:
+            store_shrink = st.number_input(
+                "Усушка, %",
+                min_value=0.0,
+                max_value=99.0,
+                value=float(STORAGE_ECONOMICS_DEFAULTS["shrink_pct"]),
+                step=0.1,
+                key="store_shrink",
+            )
+        with sc2:
+            store_gain = st.number_input(
+                "Ожид. рост цены, %",
+                min_value=-50.0,
+                max_value=200.0,
+                value=float(STORAGE_ECONOMICS_DEFAULTS["expected_price_gain_pct"]),
+                step=1.0,
+                key="store_gain",
+            )
+
+    selected_price = price1 if store_field_idx == 0 else price2
+    store_res = compare_sell_vs_store(
+        volume_t=float(store_volume_t),
+        harvest_price_rub_per_t=float(selected_price),
+        months=int(store_months),
+        storage_rub_per_t_month=float(store_rate),
+        handling_rub_per_t=float(store_handling),
+        shrink_pct=float(store_shrink),
+        expected_price_gain_pct=float(store_gain),
+    )
+
+    sm1, sm2, sm3, sm4 = st.columns(4)
+    sm1.metric("С поля сейчас", f"{fmt_num(store_res['sell_now_net_rub'])} ₽", f"по {fmt_num(store_res['harvest_price_rub_per_t'])} ₽/т", delta_color="off", delta_arrow="off", border=True)
+    sm2.metric("Через элеватор", f"{fmt_num(store_res['store_net_rub'])} ₽", f"услуги: −{fmt_num(store_res['elevator_cost_rub'])} ₽", delta_color="off", delta_arrow="off", border=True)
+    sm3.metric("Разница (элеватор − поле)", f"{fmt_signed(store_res['net_difference_rub'])} ₽", border=True)
+    sm4.metric(
+        "Порог окупаемости цены",
+        f"{fmt_signed(store_res['breakeven_price_gain_pct'], 1)} %",
+        f"прогноз: {fmt_signed(store_res['expected_price_gain_pct'], 1)} %",
+        delta_color="off",
+        delta_arrow="off",
+        border=True,
+    )
+
+    rec_css = "ok-box" if store_res["net_difference_rub"] > 0 else "note-box"
+    rec_icon = "✅" if store_res["net_difference_rub"] > 0 else "💡"
+    st.markdown(
+        f'<div class="{rec_css}">{rec_icon} <strong>Рекомендация: {store_res["recommended_action"]}.</strong> '
+        f'Товарный объём после усушки: <strong>{fmt_num(store_res["marketable_t"], 2)} т</strong> из '
+        f'{fmt_num(store_res["volume_t"], 2)} т; ожидаемая цена через {store_res["months"]} мес.: '
+        f'<strong>{fmt_num(store_res["future_price_rub_per_t"], 0)} ₽/т</strong>. '
+        f'Хранение окупается при росте цены выше <strong>{fmt_signed(store_res["breakeven_price_gain_pct"], 1)}%</strong>.</div>',
+        unsafe_allow_html=True,
+    )
+
+    st.divider()
+    st.subheader("Финансовый стресс-тест по 3 сценариям погоды (по практике Traive / Banco do Brasil)")
+    scenarios_econ_input = []
+    for s in scenarios_res:
+        s_f1, s_f2 = s["fields"][0], s["fields"][1]
+        s_ec1 = calculate_field_economics(
+            s_f1["field_name"], s_f1["crop_name"], s_f1["area_ha"], s_f1["gross_harvest_t"], price1, cost1
+        )
+        s_ec2 = calculate_field_economics(
+            s_f2["field_name"], s_f2["crop_name"], s_f2["area_ha"], s_f2["gross_harvest_t"], price2, cost2
+        )
+        s_farm = calculate_farm_economics([s_ec1, s_ec2], storage_cap)
+        scenarios_econ_input.append({"scenario_name": s["scenario_name"], "farm_econ": s_farm})
+
+    stress_rows = evaluate_financial_stress_test(scenarios_econ_input)
+    stress_df_rows = []
+    for row in stress_rows:
+        stress_df_rows.append(
+            {
+                "Сценарий": row["scenario_name"],
+                "Сбор, т": row["total_harvest_t"],
+                "Выручка, ₽": int(row["total_revenue_rub"]),
+                "Затраты, ₽": int(row["total_cost_rub"]),
+                "Прибыль, ₽": int(row["total_profit_rub"]),
+                "Рентабельность, %": row["total_margin_pct"],
+                "Покрытие затрат, ×": f"{row['cost_coverage_ratio']:.2f}×",
+                "Самое уязвимое поле": row["weakest_field_name"],
+                "Рентаб. поля, %": row["weakest_field_margin_pct"],
+                "Статус риска": row["bank_risk_status"],
+            }
+        )
+    st.dataframe(
+        pd.DataFrame(stress_df_rows),
+        width="stretch",
+        hide_index=True,
+        alt="Финансовый стресс-тест по трём сценариям погоды с покрытием затрат выручкой и статусом риска",
+    )
+    st.caption(
+        "Пороги для оценки сезонного финансирования в «Своём Фермерстве»: "
+        "**≥ 1,50×** и прибыль > 0 — «Устойчиво», **1,15–1,49×** — «Умеренный риск», "
+        "**< 1,15×** — «Высокий кассовый риск» (учебные ориентиры)."
     )
 
 # ---------------------------------------------------------------------------
@@ -731,4 +1121,24 @@ with tab_data:
         "за май–август. Она **не учитывает** распределение осадков по фазам роста, весенние заморозки "
         "(как в мае 2024 года), болезни/вредителей и точный анализ почвы (NPK, pH, гумус). "
         "Подключить агрохимический паспорт поля, подекадные данные погоды и историю поля — главный способ повысить точность."
+    )
+
+    st.divider()
+    st.subheader("Мировые AgTech-практики, применённые в прототипе")
+    bench_rows = [
+        {
+            "Мировой аналог": b["project"],
+            "Страна и масштаб": b["country_and_scale"],
+            "Реализованная функция": b["feature_in_app"],
+            "Ценность для «Своего Фермерства»": b["value_for_rshb"],
+            "Источник": b["source"],
+            "Статус": b["status"],
+        }
+        for b in GLOBAL_BENCHMARKS
+    ]
+    st.dataframe(
+        pd.DataFrame(bench_rows),
+        width="stretch",
+        hide_index=True,
+        alt="Таблица мировых AgTech-практик, адаптированных в калькуляторе урожайности",
     )

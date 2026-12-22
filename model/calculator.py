@@ -5,6 +5,7 @@ from model.data import (
     AGRO_LEVELS,
     CLIMATE_NORM,
     CROPS,
+    PARAMETRIC_WEATHER_THRESHOLDS,
     SOIL_TYPES,
     WEATHER_SCENARIOS,
 )
@@ -248,3 +249,144 @@ def calculate_scenarios(fields_config: list[dict]) -> list[dict]:
             }
         )
     return scenario_rows
+
+
+def explain_yield_factors(field_result: dict) -> list[dict]:
+    """
+    Раскладывает результат calculate_field на 6 шагов для таблицы и диаграммы Waterfall.
+    Сумма delta_harvest_t по шагам 1–5 точно равна gross_harvest_t за счёт поглощения
+    ошибки округления на шаге «Погода».
+    """
+    crop_key = field_result["crop_key"]
+    area_ha = field_result["area_ha"]
+    gross_harvest_t = field_result["gross_harvest_t"]
+
+    base_yield = get_base_yield(crop_key)
+    base_t = round(base_yield * area_ha, 2)
+
+    rows = [
+        {
+            "step": "База региона",
+            "measure": "absolute",
+            "coef": 1.0,
+            "delta_yield_t_ha": round(base_yield, 4),
+            "delta_harvest_t": base_t,
+            "after_harvest_t": base_t,
+        }
+    ]
+
+    cur_y = base_yield
+    prev_rounded_t = base_t
+    factors = (
+        ("Почва", field_result["k_soil"]),
+        ("Сорт / гибрид", field_result["k_variety"]),
+        ("Агротехника", field_result["k_agro"]),
+        ("Погода", field_result["k_weather"]),
+    )
+
+    for step_name, coef in factors:
+        after_y = cur_y * coef
+        delta_y = round(after_y - cur_y, 4)
+        if step_name == "Погода":
+            after_t = gross_harvest_t
+        else:
+            after_t = round(after_y * area_ha, 2)
+        delta_t = round(after_t - prev_rounded_t, 2)
+
+        rows.append(
+            {
+                "step": step_name,
+                "measure": "relative",
+                "coef": coef,
+                "delta_yield_t_ha": delta_y,
+                "delta_harvest_t": delta_t,
+                "after_harvest_t": after_t,
+            }
+        )
+        cur_y = after_y
+        prev_rounded_t = after_t
+
+    rows.append(
+        {
+            "step": "Итого сбор",
+            "measure": "total",
+            "coef": None,
+            "delta_yield_t_ha": field_result["yield_t_ha"],
+            "delta_harvest_t": gross_harvest_t,
+            "after_harvest_t": gross_harvest_t,
+        }
+    )
+    return rows
+
+
+def assess_weather_risk(
+    precip_mm: float | None,
+    temp_c: float | None,
+) -> dict:
+    """
+    Оценивает погодный риск относительно параметрических порогов (засуха, жара, переувлажнение).
+    Если осадки или температура не заданы (None), подставляется норма Воронежа.
+    """
+    norm_precip = CLIMATE_NORM["precip_mm"]
+    norm_temp = CLIMATE_NORM["temp_c"]
+
+    used_norm_fallback = (precip_mm is None) or (temp_c is None)
+    used_precip = norm_precip if precip_mm is None else precip_mm
+    used_temp = norm_temp if temp_c is None else temp_c
+
+    precip_anomaly_pct = round((used_precip - norm_precip) / norm_precip * 100.0, 1)
+    temp_anomaly_c = round(used_temp - norm_temp, 1)
+
+    drought_trigger = used_precip < PARAMETRIC_WEATHER_THRESHOLDS["drought_precip_mm"]
+    heat_trigger = used_temp > PARAMETRIC_WEATHER_THRESHOLDS["heat_temp_c"]
+    excess_rain_trigger = used_precip > PARAMETRIC_WEATHER_THRESHOLDS["excess_precip_mm"]
+
+    if drought_trigger and heat_trigger:
+        risk_level = "Высокий (засуха и жара)"
+        recommendation = (
+            "Проверить влагосберегающие операции, засухоустойчивые гибриды и финансовый "
+            "резерв (или страхование урожая) на случай снижения валового сбора."
+        )
+    elif drought_trigger:
+        risk_level = "Высокий (дефицит влаги)"
+        recommendation = (
+            "Усилить сохранение почвенной влаги, скорректировать нормы удобрений под дефицит "
+            "осадков и заранее просчитать стресс-сценарий по выручке."
+        )
+    elif excess_rain_trigger and heat_trigger:
+        risk_level = "Высокий (жара и переувлажнение)"
+        recommendation = (
+            "Риск вспышки грибковых заболеваний и полегания: запланировать профилактическую "
+            "фунгицидную защиту и резерв мощностей на сушку зерна."
+        )
+    elif excess_rain_trigger:
+        risk_level = "Повышенный (переувлажнение)"
+        recommendation = (
+            "Усилить контроль болезней (фунгицидная обработка), следить за сроками уборки "
+            "и заложить расходы на подработку и сушку урожая."
+        )
+    elif heat_trigger:
+        risk_level = "Повышенный (жара)"
+        recommendation = (
+            "Контролировать тепловой стресс в критические фазы развития, проводить обработки "
+            "в прохладные часы и следить за влажностью почвы."
+        )
+    else:
+        risk_level = "Низкий (в пределах нормы)"
+        recommendation = (
+            "Придерживаться базовой агротехнологии и отслеживать обновление прогноза погоды "
+            "перед ключевыми фазами вегетации."
+        )
+
+    return {
+        "used_precip_mm": used_precip,
+        "used_temp_c": used_temp,
+        "used_norm_fallback": used_norm_fallback,
+        "precip_anomaly_pct": precip_anomaly_pct,
+        "temp_anomaly_c": temp_anomaly_c,
+        "drought_trigger": drought_trigger,
+        "heat_trigger": heat_trigger,
+        "excess_rain_trigger": excess_rain_trigger,
+        "risk_level": risk_level,
+        "recommendation": recommendation,
+    }

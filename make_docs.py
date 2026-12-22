@@ -5,9 +5,11 @@ import csv
 from pathlib import Path
 
 from model.calculator import (
+    assess_weather_risk,
     calculate_farm,
     calculate_field,
     calculate_scenarios,
+    explain_yield_factors,
     get_base_yield,
 )
 from model.data import (
@@ -17,11 +19,19 @@ from model.data import (
     DEFAULT_FIELDS,
     DEFAULT_STORAGE_CAPACITY_T,
     ECONOMICS_DEFAULTS,
+    GLOBAL_BENCHMARKS,
+    PARAMETRIC_WEATHER_THRESHOLDS,
     REGION_NAME,
     SOIL_TYPES,
+    STORAGE_ECONOMICS_DEFAULTS,
     WEATHER_SCENARIOS,
 )
-from model.economics import calculate_farm_economics, calculate_field_economics
+from model.economics import (
+    calculate_farm_economics,
+    calculate_field_economics,
+    compare_sell_vs_store,
+    evaluate_financial_stress_test,
+)
 
 DOCS_DIR = Path(__file__).parent / "docs"
 DOCS_DIR.mkdir(exist_ok=True)
@@ -299,6 +309,104 @@ def write_parameters_csv() -> None:
         ]
     )
 
+    # Параметрические пороги погодного риска (мировая практика Arbol)
+    rows.extend(
+        [
+            [
+                "Параметрический порог засухи",
+                str(PARAMETRIC_WEATHER_THRESHOLDS["drought_precip_mm"]),
+                "мм",
+                "Мониторинг погодного риска (вкладка 2)",
+                PARAMETRIC_WEATHER_THRESHOLDS["source"],
+                "-20% от климатической нормы осадков Воронежа (219 мм)",
+                PARAMETRIC_WEATHER_THRESHOLDS["status"],
+            ],
+            [
+                "Параметрический порог жары",
+                f"{PARAMETRIC_WEATHER_THRESHOLDS['heat_temp_c']:.1f}",
+                "°C",
+                "Мониторинг погодного риска (вкладка 2)",
+                PARAMETRIC_WEATHER_THRESHOLDS["source"],
+                "+1,5 °C к климатической норме температуры Воронежа (18,9 °C)",
+                PARAMETRIC_WEATHER_THRESHOLDS["status"],
+            ],
+            [
+                "Параметрический порог переувлажнения",
+                str(PARAMETRIC_WEATHER_THRESHOLDS["excess_precip_mm"]),
+                "мм",
+                "Мониторинг погодного риска (вкладка 2)",
+                PARAMETRIC_WEATHER_THRESHOLDS["source"],
+                "+30% от климатической нормы осадков Воронежа (219 мм)",
+                PARAMETRIC_WEATHER_THRESHOLDS["status"],
+            ],
+        ]
+    )
+
+    # Учебные тарифы сравнения «Продать с поля vs Хранить на элеваторе»
+    rows.extend(
+        [
+            [
+                "Элеватор: срок хранения",
+                str(STORAGE_ECONOMICS_DEFAULTS["months"]),
+                "мес.",
+                "Только экономика хранения (отдельно от урожайности)",
+                "Ориентир тарифов элеваторов ЦЧР (model/data.py)",
+                STORAGE_ECONOMICS_DEFAULTS["note"],
+                STORAGE_ECONOMICS_DEFAULTS["status"],
+            ],
+            [
+                "Элеватор: тариф хранения",
+                str(STORAGE_ECONOMICS_DEFAULTS["storage_rub_per_t_month"]),
+                "₽/т/мес",
+                "Только экономика хранения (отдельно от урожайности)",
+                "Ориентир тарифов элеваторов ЦЧР (model/data.py)",
+                STORAGE_ECONOMICS_DEFAULTS["note"],
+                STORAGE_ECONOMICS_DEFAULTS["status"],
+            ],
+            [
+                "Элеватор: приёмка и отгрузка",
+                str(STORAGE_ECONOMICS_DEFAULTS["handling_rub_per_t"]),
+                "₽/т",
+                "Только экономика хранения (отдельно от урожайности)",
+                "Ориентир тарифов элеваторов ЦЧР (model/data.py)",
+                STORAGE_ECONOMICS_DEFAULTS["note"],
+                STORAGE_ECONOMICS_DEFAULTS["status"],
+            ],
+            [
+                "Элеватор: усушка и подработка",
+                f"{STORAGE_ECONOMICS_DEFAULTS['shrink_pct']:.1f}",
+                "%",
+                "Только экономика хранения (отдельно от урожайности)",
+                "Ориентир тарифов элеваторов ЦЧР (model/data.py)",
+                STORAGE_ECONOMICS_DEFAULTS["note"],
+                STORAGE_ECONOMICS_DEFAULTS["status"],
+            ],
+            [
+                "Элеватор: ожидаемая сезонная премия цены",
+                f"{STORAGE_ECONOMICS_DEFAULTS['expected_price_gain_pct']:.1f}",
+                "%",
+                "Только экономика хранения (отдельно от урожайности)",
+                "Ориентир сезонного роста цены РФ (model/data.py)",
+                STORAGE_ECONOMICS_DEFAULTS["note"],
+                STORAGE_ECONOMICS_DEFAULTS["status"],
+            ],
+        ]
+    )
+
+    # Мировые ориентиры AgTech
+    for bench in GLOBAL_BENCHMARKS:
+        rows.append(
+            [
+                f"Мировой ориентир: {bench['project']}",
+                bench["country_and_scale"],
+                "—",
+                "Методологический ориентир продукта",
+                bench["source"],
+                f"Функция: {bench['feature_in_app']}. Ценность: {bench['value_for_rshb']}",
+                bench["status"],
+            ]
+        )
+
     path = DOCS_DIR / "parameters_sources.csv"
     with path.open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f, delimiter=";")
@@ -321,6 +429,22 @@ def write_calculation_example() -> None:
         temp_c=18.9,
     )
     scenarios = calculate_scenarios(DEFAULT_FIELDS)
+    ctrl_wf = explain_yield_factors(ctrl)
+    ctrl_wf_sum = sum(r["delta_harvest_t"] for r in ctrl_wf[:-1])
+    ctrl_wf_formula = " + ".join(f"{r['delta_harvest_t']:.2f}" for r in ctrl_wf[:-1])
+    ctrl_wf_lines = []
+    for r in ctrl_wf:
+        coef_str = "—" if r["coef"] is None else f"{r['coef']:.2f}"
+        y_str = f"{r['delta_yield_t_ha']:+.4f}" if r["measure"] == "relative" else f"{r['delta_yield_t_ha']:.4f}"
+        t_str = f"{r['delta_harvest_t']:+.2f}" if r["measure"] == "relative" else f"{r['delta_harvest_t']:.2f}"
+        ctrl_wf_lines.append(
+            f"| {r['step']} | {coef_str} | {y_str} | {t_str} | {r['after_harvest_t']:.2f} |"
+        )
+    ctrl_wf_table = "\n".join(ctrl_wf_lines)
+
+    unfav_sc = WEATHER_SCENARIOS["unfavourable"]
+    unfav_risk = assess_weather_risk(unfav_sc["precip_mm"], unfav_sc["temp_c"])
+    norm_risk = assess_weather_risk(CLIMATE_NORM["precip_mm"], CLIMATE_NORM["temp_c"])
     unfav_wheat = scenarios[0]["fields"][0]
     unfav_wd = unfav_wheat["weather_details"]
     unfav_precip_ratio = (unfav_wd["precip_mm"] - CLIMATE_NORM["precip_mm"]) / CLIMATE_NORM["precip_mm"]
@@ -442,6 +566,20 @@ def write_calculation_example() -> None:
 5. `Урожайность = (12.47 / 3) × 1.00 × 1.00 × 1.00 × {unfav_wd['k_weather']:.4f} = {unfav_wheat['yield_t_ha']:.4f} т/га` (`{unfav_wheat['yield_t_ha']:.2f} т/га`)
 6. `Валовой сбор = {unfav_wheat['yield_t_ha']:.4f} × 120 = {unfav_wheat['gross_harvest_t']:.2f} т`
 
+### Пример В. Факторный разбор («водопад») контрольного примера
+По аналогии с практикой **Climate FieldView** валовой сбор контрольного поля раскладывается на вклад каждого фактора:
+
+| Шаг | Коэф. | Вклад / значение, т/га | Вклад / итог, т | Сбор после шага, т |
+|---|---:|---:|---:|---:|
+{ctrl_wf_table}
+
+Проверка точной сходимости: `{ctrl_wf_formula} = {ctrl_wf_sum:.2f} т` *(совпадает с итоговым сбором `{ctrl['gross_harvest_t']:.2f} т`; погрешность округления закрывается на шаге «Погода»)*.
+
+### Пример Г. Параметрическая оценка погодного риска (подход Arbol)
+Пороги относительно нормы Воронежа (`{CLIMATE_NORM['precip_mm']} мм`, `{CLIMATE_NORM['temp_c']} °C`): засуха `< {PARAMETRIC_WEATHER_THRESHOLDS['drought_precip_mm']} мм` (−20%), жара `> {PARAMETRIC_WEATHER_THRESHOLDS['heat_temp_c']:.1f} °C` (+1,5 °C), переувлажнение `> {PARAMETRIC_WEATHER_THRESHOLDS['excess_precip_mm']} мм` (+30%).
+- **Базовый сценарий ({CLIMATE_NORM['precip_mm']} мм, {CLIMATE_NORM['temp_c']} °C):** `{norm_risk['risk_level']}` (осадки `{norm_risk['precip_anomaly_pct']:+.1f}%`, температура `{norm_risk['temp_anomaly_c']:+.1f} °C`).
+- **Неблагоприятный сценарий ({unfav_sc['precip_mm']} мм, {unfav_sc['temp_c']} °C):** `{unfav_risk['risk_level']}` (осадки `{unfav_risk['precip_anomaly_pct']:+.1f}%`, температура `{unfav_risk['temp_anomaly_c']:+.1f} °C`; триггер засухи = `{unfav_risk['drought_trigger']}`, жары = `{unfav_risk['heat_trigger']}`). Рекомендация: {unfav_risk['recommendation']}
+
 ---
 
 ## 5. Базовый пример двух полей хозяйства (норма погоды)
@@ -519,9 +657,22 @@ def write_economics_example() -> None:
     def rub(value: float) -> str:
         return f"{value:,.0f}".replace(",", " ")
 
-    # Экономика и склад по всем 3 погодным сценариям
+    # Сравнение «Продать с поля vs Хранить на элеваторе» на дефиците склада (пшеница)
+    sell_store_vol = farm_ec["storage_extra_needed_t"] if farm_ec["storage_extra_needed_t"] > 0 else 100.0
+    ss_res = compare_sell_vs_store(
+        volume_t=sell_store_vol,
+        harvest_price_rub_per_t=ECONOMICS_DEFAULTS["wheat"]["price_rub_per_t"],
+        months=STORAGE_ECONOMICS_DEFAULTS["months"],
+        storage_rub_per_t_month=STORAGE_ECONOMICS_DEFAULTS["storage_rub_per_t_month"],
+        handling_rub_per_t=STORAGE_ECONOMICS_DEFAULTS["handling_rub_per_t"],
+        shrink_pct=STORAGE_ECONOMICS_DEFAULTS["shrink_pct"],
+        expected_price_gain_pct=STORAGE_ECONOMICS_DEFAULTS["expected_price_gain_pct"],
+    )
+
+    # Экономика, склад и финансовый стресс-тест по всем 3 погодным сценариям
     scenarios = calculate_scenarios(DEFAULT_FIELDS)
-    scenario_econ_lines = []
+    scenarios_econ_input = []
+    scenario_farm_map = {}
     for sc in scenarios:
         s_f1, s_f2 = sc["fields"][0], sc["fields"][1]
         s_ec1 = calculate_field_economics(
@@ -541,17 +692,31 @@ def write_economics_example() -> None:
             ECONOMICS_DEFAULTS["sunflower"]["cost_rub_per_ha"],
         )
         s_farm = calculate_farm_economics([s_ec1, s_ec2], DEFAULT_STORAGE_CAPACITY_T)
+        scenarios_econ_input.append({"scenario_name": sc["scenario_name"], "farm_econ": s_farm})
+        scenario_farm_map[sc["scenario_name"]] = s_farm
+
+    stress_results = evaluate_financial_stress_test(scenarios_econ_input)
+    scenario_econ_lines = []
+    for st_row in stress_results:
+        s_farm = scenario_farm_map[st_row["scenario_name"]]
         if s_farm["storage_ok"]:
             decision = f"Склада хватает (свободно {s_farm['storage_free_t']:.2f} т); фокус на подушке оборотных средств"
         else:
             decision = f"Доарендовать хранение или продать с поля {s_farm['storage_extra_needed_t']:.2f} т"
         scenario_econ_lines.append(
-            f"| {sc['scenario_name']} | {s_farm['total_harvest_t']:.2f} | "
-            f"{rub(s_farm['total_revenue_rub'])} | {rub(s_farm['total_cost_rub'])} | "
-            f"{rub(s_farm['total_profit_rub'])} | {s_farm['total_margin_pct']:.1f}% | "
-            f"{s_farm['storage_utilization_pct']:.1f}% | {decision} |"
+            f"| {st_row['scenario_name']} | {st_row['total_harvest_t']:.2f} | "
+            f"{rub(st_row['total_revenue_rub'])} | {rub(st_row['total_cost_rub'])} | "
+            f"{rub(st_row['total_profit_rub'])} | {st_row['total_margin_pct']:.1f}% | "
+            f"{st_row['cost_coverage_ratio']:.2f}× | {st_row['weakest_field_name']} ({st_row['weakest_field_margin_pct']:.1f}%) | "
+            f"{st_row['bank_risk_status']} | {s_farm['storage_utilization_pct']:.1f}% | {decision} |"
         )
     scenario_econ_table = "\n".join(scenario_econ_lines)
+
+    bench_md_lines = [
+        f"- **{b['project']}** ({b['country_and_scale']}): {b['feature_in_app']} — {b['value_for_rshb']} *({b['source']})*."
+        for b in GLOBAL_BENCHMARKS
+    ]
+    bench_md = "\n".join(bench_md_lines)
 
     text = f"""# Пример планирования затрат, выручки и хранения
 
@@ -564,11 +729,11 @@ def write_economics_example() -> None:
 
 ## 2. Расчёт по участкам (базовый сценарий)
 
-| Участок | Культура | Сбор, т | Выручка, ₽ | Затраты, ₽ | Прибыль, ₽ | Себестоимость, ₽/т | Рентабельность, % |
-|---|---|---:|---:|---:|---:|---:|---:|
-| {ec1['field_name']} | {ec1['crop_name']} | {ec1['gross_harvest_t']:.2f} | {rub(ec1['revenue_rub'])} | {rub(ec1['total_cost_rub'])} | {rub(ec1['profit_rub'])} | {rub(ec1['cost_per_t'])} | {ec1['margin_pct']:.1f} |
-| {ec2['field_name']} | {ec2['crop_name']} | {ec2['gross_harvest_t']:.2f} | {rub(ec2['revenue_rub'])} | {rub(ec2['total_cost_rub'])} | {rub(ec2['profit_rub'])} | {rub(ec2['cost_per_t'])} | {ec2['margin_pct']:.1f} |
-| **Итого** | — | **{farm_ec['total_harvest_t']:.2f}** | **{rub(farm_ec['total_revenue_rub'])}** | **{rub(farm_ec['total_cost_rub'])}** | **{rub(farm_ec['total_profit_rub'])}** | — | **{farm_ec['total_margin_pct']:.1f}** |
+| Участок | Культура | Сбор, т | Выручка, ₽ | Затраты, ₽ | Прибыль, ₽ | Себестоимость (цена безубыт.), ₽/т | Мин. урожайность, т/га | Запас прочности по цене, % | Рентабельность, % |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| {ec1['field_name']} | {ec1['crop_name']} | {ec1['gross_harvest_t']:.2f} | {rub(ec1['revenue_rub'])} | {rub(ec1['total_cost_rub'])} | {rub(ec1['profit_rub'])} | {rub(ec1['breakeven_price_rub_per_t'])} | {ec1['breakeven_yield_t_ha']:.2f} | {ec1['price_safety_margin_pct']:.1f} | {ec1['margin_pct']:.1f} |
+| {ec2['field_name']} | {ec2['crop_name']} | {ec2['gross_harvest_t']:.2f} | {rub(ec2['revenue_rub'])} | {rub(ec2['total_cost_rub'])} | {rub(ec2['profit_rub'])} | {rub(ec2['breakeven_price_rub_per_t'])} | {ec2['breakeven_yield_t_ha']:.2f} | {ec2['price_safety_margin_pct']:.1f} | {ec2['margin_pct']:.1f} |
+| **Итого** | — | **{farm_ec['total_harvest_t']:.2f}** | **{rub(farm_ec['total_revenue_rub'])}** | **{rub(farm_ec['total_cost_rub'])}** | **{rub(farm_ec['total_profit_rub'])}** | — | — | — | **{farm_ec['total_margin_pct']:.1f}** |
 
 ## 3. Практическое решение по складу (базовый сценарий)
 - Прогнозируемый общий сбор: **{farm_ec['total_harvest_t']:.2f} т**
@@ -576,11 +741,30 @@ def write_economics_example() -> None:
 - Загрузка склада: **{farm_ec['storage_utilization_pct']:.1f}%**
 - **Вывод:** {storage_msg}
 
-## 4. Финансовый план и склад по трём сценариям погоды
+### Пример расчёта «Продать с поля vs Хранить на элеваторе» (на дефиците склада)
+Параметры сравнения для **{ss_res['volume_t']:.2f} т** озимой пшеницы (учебные тарифы ЦЧР): срок **{ss_res['months']} мес.**, хранение **{ss_res['storage_rub_per_t_month']:.0f} ₽/т/мес**, приёмка и отгрузка **{ss_res['handling_rub_per_t']:.0f} ₽/т**, усушка **{ss_res['shrink_pct']:.1f}%**, ожидаемый рост цены **+{ss_res['expected_price_gain_pct']:.1f}%**.
 
-| Сценарий | Сбор, т | Выручка, ₽ | Затраты, ₽ | Прибыль, ₽ | Рентабельность | Загрузка склада (650 т) | Решение фермера |
-|---|---:|---:|---:|---:|---:|---:|---|
+| Показатель | Значение |
+|---|---:|
+| Товарный объём после усушки | {ss_res['marketable_t']:.2f} т |
+| Цена в уборку / ожидаемая цена через {ss_res['months']} мес. | {rub(ss_res['harvest_price_rub_per_t'])} / {rub(ss_res['future_price_rub_per_t'])} ₽/т |
+| Чистая выручка «Продать с поля сейчас» | {rub(ss_res['sell_now_net_rub'])} ₽ |
+| Услуги элеватора (приёмка/отгрузка + хранение) | {rub(ss_res['elevator_cost_rub'])} ₽ |
+| Чистая выручка «Хранить на элеваторе» | {rub(ss_res['store_net_rub'])} ₽ |
+| **Разница (элеватор − с поля)** | **{'+' if ss_res['net_difference_rub'] > 0 else ''}{rub(ss_res['net_difference_rub'])} ₽** |
+| Порог окупаемости роста цены | +{ss_res['breakeven_price_gain_pct']:.1f}% |
+| **Рекомендация** | **{ss_res['recommended_action']}** |
+
+## 4. Финансовый стресс-тест и склад по трём сценариям погоды
+
+| Сценарий | Сбор, т | Выручка, ₽ | Затраты, ₽ | Прибыль, ₽ | Рентабельность | Покрытие затрат | Самое уязвимое поле | Статус риска | Загрузка склада ({DEFAULT_STORAGE_CAPACITY_T:.0f} т) | Решение фермера |
+|---|---:|---:|---:|---:|---:|---:|---|---|---:|---|
 {scenario_econ_table}
+
+Пороги статуса риска для сезонного финансирования: **≥ 1,50×** и прибыль > 0 — «Устойчиво», **1,15–1,49×** — «Умеренный риск», **< 1,15×** — «Высокий кассовый риск».
+
+## 5. Мировые ориентиры AgTech и агрофинансов
+{bench_md}
 """
 
     (DOCS_DIR / "economics_example.md").write_text(text, encoding="utf-8")

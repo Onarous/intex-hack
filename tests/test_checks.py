@@ -8,12 +8,20 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from model.calculator import (
+    assess_weather_risk,
     calculate_farm,
     calculate_field,
     calculate_scenarios,
+    explain_yield_factors,
     get_base_yield,
 )
-from model.economics import calculate_farm_economics, calculate_field_economics
+from model.economics import (
+    calculate_farm_economics,
+    calculate_field_economics,
+    compare_sell_vs_store,
+    evaluate_financial_stress_test,
+)
+import pytest
 
 
 def test_check_1_two_fields_and_total():
@@ -183,3 +191,236 @@ def test_economics_and_storage_separate():
     assert f1["profit_rub"] == 2_160_000
     assert farm_econ["storage_ok"] is False
     assert farm_econ["storage_extra_needed_t"] == 50.0
+
+
+def test_explain_yield_factors_exact_reconciliation():
+    """Сумма delta_harvest_t по шагам 1–5 точно совпадает с gross_harvest_t."""
+    cases = [
+        # Базовое поле №1 (пшеница, норма)
+        dict(
+            field_name="Поле №1 — Северное",
+            crop_key="wheat",
+            area_ha=120,
+            soil="Чернозём обыкновенный",
+            variety="Алексеич",
+            agro="Базовая",
+            precip_mm=219,
+            temp_c=18.9,
+        ),
+        # Базовое поле №2 (подсолнечник, норма)
+        dict(
+            field_name="Поле №2 — Южное",
+            crop_key="sunflower",
+            area_ha=80,
+            soil="Чернозём обыкновенный",
+            variety="Воронежский 638",
+            agro="Базовая",
+            precip_mm=219,
+            temp_c=18.9,
+        ),
+        # Контрольный пример (542.07 т)
+        dict(
+            field_name="Контрольное поле",
+            crop_key="wheat",
+            area_ha=100,
+            soil="Чернозём типичный",
+            variety="Гром",
+            agro="Интенсивная (высокая)",
+            precip_mm=219,
+            temp_c=18.9,
+        ),
+        # Засуха (неблагоприятный сценарий)
+        dict(
+            field_name="Поле №1 — засуха",
+            crop_key="wheat",
+            area_ha=120,
+            soil="Тёмно-серая лесная",
+            variety="Гром",
+            agro="Интенсивная (высокая)",
+            precip_mm=153,
+            temp_c=21.4,
+        ),
+    ]
+    for kwargs in cases:
+        res = calculate_field(**kwargs)
+        steps = explain_yield_factors(res)
+
+        assert len(steps) == 6
+        assert [s["step"] for s in steps] == [
+            "База региона",
+            "Почва",
+            "Сорт / гибрид",
+            "Агротехника",
+            "Погода",
+            "Итого сбор",
+        ]
+        assert steps[0]["measure"] == "absolute"
+        assert steps[0]["coef"] == 1.0
+        assert all(s["measure"] == "relative" for s in steps[1:5])
+        assert steps[5]["measure"] == "total"
+        assert steps[5]["coef"] is None
+
+        sum_deltas = round(sum(s["delta_harvest_t"] for s in steps[:5]), 2)
+        assert sum_deltas == res["gross_harvest_t"]
+        assert steps[4]["after_harvest_t"] == res["gross_harvest_t"]
+        assert steps[5]["after_harvest_t"] == res["gross_harvest_t"]
+        assert steps[5]["delta_harvest_t"] == res["gross_harvest_t"]
+        assert steps[5]["delta_yield_t_ha"] == res["yield_t_ha"]
+
+
+def test_assess_weather_risk_triggers_and_fallback():
+    """Проверка параметрических триггеров засухи, жары, переувлажнения и подстановки нормы."""
+    # Норма
+    normal = assess_weather_risk(219, 18.9)
+    assert normal["used_norm_fallback"] is False
+    assert normal["drought_trigger"] is False
+    assert normal["heat_trigger"] is False
+    assert normal["excess_rain_trigger"] is False
+    assert normal["precip_anomaly_pct"] == 0.0
+    assert normal["temp_anomaly_c"] == 0.0
+    assert "Низкий" in normal["risk_level"]
+
+    # Засуха + жара
+    drought_heat = assess_weather_risk(153, 21.4)
+    assert drought_heat["used_norm_fallback"] is False
+    assert drought_heat["drought_trigger"] is True
+    assert drought_heat["heat_trigger"] is True
+    assert drought_heat["excess_rain_trigger"] is False
+    assert drought_heat["precip_anomaly_pct"] < -20.0
+    assert drought_heat["temp_anomaly_c"] == 2.5
+    assert "засуха и жара" in drought_heat["risk_level"]
+
+    # Переувлажнение без жары
+    wet = assess_weather_risk(300, 18.0)
+    assert wet["drought_trigger"] is False
+    assert wet["heat_trigger"] is False
+    assert wet["excess_rain_trigger"] is True
+    assert "переувлажнение" in wet["risk_level"]
+
+    # Обработка None (частичное и полное)
+    fb_partial = assess_weather_risk(None, 21.0)
+    assert fb_partial["used_norm_fallback"] is True
+    assert fb_partial["used_precip_mm"] == 219
+    assert fb_partial["used_temp_c"] == 21.0
+    assert fb_partial["heat_trigger"] is True
+    assert "жара" in fb_partial["risk_level"]
+
+    fb_both = assess_weather_risk(None, None)
+    assert fb_both["used_norm_fallback"] is True
+    assert fb_both["used_precip_mm"] == 219
+    assert fb_both["used_temp_c"] == 18.9
+    assert "Низкий" in fb_both["risk_level"]
+
+
+def test_field_economics_breakeven_and_edge_cases():
+    """Проверка точки безубыточности и запаса прочности цены (включая нулевые цена/сбор)."""
+    f1 = calculate_field_economics("Поле №1", "Озимая пшеница", 120, 498.80, 12000, 32000)
+    assert f1["breakeven_price_rub_per_t"] == f1["cost_per_t"]
+    assert f1["breakeven_yield_t_ha"] == round(32000 / 12000, 2)
+    expected_margin = round((12000 - (120 * 32000 / 498.80)) / 12000 * 100, 1)
+    assert f1["price_safety_margin_pct"] == expected_margin
+
+    zero_price = calculate_field_economics("Поле 0₽", "Озимая пшеница", 100, 400, 0, 32000)
+    assert zero_price["breakeven_yield_t_ha"] == 0.0
+    assert zero_price["price_safety_margin_pct"] == 0.0
+
+    zero_gross = calculate_field_economics("Поле 0т", "Озимая пшеница", 100, 0, 12000, 32000)
+    assert zero_gross["breakeven_price_rub_per_t"] == 0.0
+    assert zero_gross["price_safety_margin_pct"] == 0.0
+
+
+def test_compare_sell_vs_store_scenarios_and_validation():
+    """Проверка выгоды/невыгоды хранения, нулевого объёма и валидации входных параметров."""
+    # Хранение выгодно (+15% к цене > порога безубыточности)
+    profit = compare_sell_vs_store(
+        volume_t=47.47,
+        harvest_price_rub_per_t=12000,
+        months=4,
+        storage_rub_per_t_month=180,
+        handling_rub_per_t=450,
+        shrink_pct=1.0,
+        expected_price_gain_pct=15.0,
+    )
+    assert profit["net_difference_rub"] > 0
+    assert profit["recommended_action"] == "Хранить на элеваторе"
+    assert profit["store_net_rub"] - profit["sell_now_net_rub"] == profit["net_difference_rub"]
+    assert profit["breakeven_price_gain_pct"] < 15.0
+
+    # Хранение невыгодно (+5% к цене не покрывает расходы и усушку)
+    loss = compare_sell_vs_store(
+        volume_t=47.47,
+        harvest_price_rub_per_t=12000,
+        months=4,
+        storage_rub_per_t_month=180,
+        handling_rub_per_t=450,
+        shrink_pct=1.0,
+        expected_price_gain_pct=5.0,
+    )
+    assert loss["net_difference_rub"] < 0
+    assert loss["recommended_action"] == "Продать с поля в уборку"
+
+    # Нулевой объём (излишка нет)
+    zero = compare_sell_vs_store(volume_t=0.0, harvest_price_rub_per_t=12000)
+    assert zero["recommended_action"] == "Излишка сверх своего склада нет"
+    assert zero["sell_now_net_rub"] == 0
+    assert zero["store_net_rub"] == 0
+    assert zero["net_difference_rub"] == 0
+
+    # Валидация невалидных входов
+    with pytest.raises(ValueError):
+        compare_sell_vs_store(volume_t=-1.0, harvest_price_rub_per_t=12000)
+    with pytest.raises(ValueError):
+        compare_sell_vs_store(volume_t=10.0, harvest_price_rub_per_t=12000, months=-2)
+    with pytest.raises(ValueError):
+        compare_sell_vs_store(volume_t=10.0, harvest_price_rub_per_t=12000, shrink_pct=-0.5)
+    with pytest.raises(ValueError):
+        compare_sell_vs_store(volume_t=10.0, harvest_price_rub_per_t=12000, shrink_pct=100.0)
+
+
+def test_evaluate_financial_stress_test_demo_farm():
+    """Стресс-тест по 3 сценариям на демо-хозяйстве: засуха — Умеренный риск, база/благоприятный — Устойчиво."""
+    from model.data import DEFAULT_FIELDS, DEFAULT_STORAGE_CAPACITY_T, ECONOMICS_DEFAULTS
+
+    scenarios = calculate_scenarios(DEFAULT_FIELDS)
+    scenarios_econ = []
+    for sc in scenarios:
+        f_econs = [
+            calculate_field_economics(
+                field_name=f["field_name"],
+                crop_name=f["crop_name"],
+                area_ha=f["area_ha"],
+                gross_harvest_t=f["gross_harvest_t"],
+                price_rub_per_t=ECONOMICS_DEFAULTS[f["crop_key"]]["price_rub_per_t"],
+                cost_rub_per_ha=ECONOMICS_DEFAULTS[f["crop_key"]]["cost_rub_per_ha"],
+            )
+            for f in sc["fields"]
+        ]
+        scenarios_econ.append(
+            {
+                "scenario_name": sc["scenario_name"],
+                "farm_econ": calculate_farm_economics(f_econs, DEFAULT_STORAGE_CAPACITY_T),
+            }
+        )
+
+    results = evaluate_financial_stress_test(scenarios_econ)
+    assert len(results) == 3
+
+    by_name = {r["scenario_name"]: r for r in results}
+    assert by_name["Неблагоприятный"]["bank_risk_status"] == "Умеренный риск"
+    assert by_name["Базовый"]["bank_risk_status"] == "Устойчиво"
+    assert by_name["Благоприятный"]["bank_risk_status"] == "Устойчиво"
+    for r in results:
+        assert r["weakest_field_name"].startswith("Поле №1")
+
+    # Проверка пустого списка полей
+    empty = evaluate_financial_stress_test(
+        [
+            {
+                "scenario_name": "Пустой",
+                "farm_econ": calculate_farm_economics([], 650.0),
+            }
+        ]
+    )
+    assert empty[0]["weakest_field_name"] == "—"
+    assert empty[0]["cost_coverage_ratio"] == 0.0
+    assert empty[0]["bank_risk_status"] == "Высокий кассовый риск"
